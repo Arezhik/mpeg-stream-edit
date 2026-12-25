@@ -1,5 +1,10 @@
 import Foundation
 import CMPV
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 
 public struct FrameBuffer: Sendable {
     public var pixels: Data
