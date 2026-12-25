@@ -27,7 +27,7 @@ public final class PlayerModel {
         didSet { engine.setVolume(volume) }
     }
 
-    public var frameHandler: ((FrameBuffer) -> Void)?
+    public var frameHandler: (@MainActor (FrameBuffer) -> Void)?
 
     private var clock = PlaybackClock()
     private var sawFrame = false
@@ -151,27 +151,18 @@ public final class PlayerModel {
 }
 
 private final class MainBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private weak var model: PlayerModel?
+    nonisolated(unsafe) private weak var model: PlayerModel?
 
     func bind(_ model: PlayerModel) {
-        lock.lock()
         self.model = model
-        lock.unlock()
     }
 
     func apply(_ snapshot: EngineSnapshot) {
-        lock.lock()
-        let model = self.model
-        lock.unlock()
-        Task { @MainActor in model?.apply(snapshot) }
+        Task { @MainActor in self.model?.apply(snapshot) }
     }
 
     func present(_ frame: FrameBuffer) {
-        lock.lock()
-        let model = self.model
-        lock.unlock()
-        Task { @MainActor in model?.present(frame) }
+        Task { @MainActor in self.model?.present(frame) }
     }
 }
 #endif
