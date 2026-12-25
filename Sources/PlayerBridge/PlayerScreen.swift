@@ -138,6 +138,8 @@ public struct PlayerScreen: View {
 
     private func drop(_ providers: [NSItemProvider]) -> Bool {
         guard let provider = providers.first else { return false }
+        let target = KeyTarget()
+        target.bind(model: model, view: nil)
         provider.loadItem(forTypeIdentifier: "public.file-url", options: nil) { item, _ in
             let url: URL?
             if let data = item as? Data {
@@ -146,7 +148,7 @@ public struct PlayerScreen: View {
                 url = item as? URL
             }
             guard let url else { return }
-            Task { @MainActor in model.open(url: url) }
+            target.open(url)
         }
         return true
     }
@@ -159,56 +161,112 @@ private struct PlayerMetalRepresentable: NSViewRepresentable {
         let view = MetalVideoView()
         view.model = model
         model.frameHandler = { [weak view] frame in view?.draw(frame) }
-        context.coordinator.install(model: model)
+        context.coordinator.install(model: model, view: view)
         return view
     }
 
     func updateNSView(_ view: MetalVideoView, context: Context) {
         view.model = model
         view.aspect = CGFloat(model.displayAspect)
+        context.coordinator.install(model: model, view: view)
+    }
+
+    static func dismantleNSView(_ nsView: MetalVideoView, coordinator: KeyMonitor) {
+        nsView.model?.frameHandler = nil
+        coordinator.stop()
     }
 
     func makeCoordinator() -> KeyMonitor { KeyMonitor() }
 }
 
-private final class KeyMonitor {
-    private var token: Any?
+/// Holds the player across the key-monitor and drop callbacks without capturing a main-actor class.
+private final class KeyTarget: @unchecked Sendable {
+    nonisolated(unsafe) weak var model: PlayerModel?
+    nonisolated(unsafe) weak var view: NSView?
 
-    func install(model: PlayerModel) {
-        guard token == nil else { return }
-        token = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            guard event.window != nil, event.window === NSApp.keyWindow else { return event }
-            if event.modifierFlags.contains(.command) { return event }
-            let repeated = event.isARepeat
-            let key: TransportKey?
-            switch event.keyCode {
-            case 123: key = .stepBack
-            case 124: key = .stepForward
-            case 115: key = .jumpStart
-            case 119: key = .jumpEnd
-            case 49: key = repeated ? nil : .space
-            default:
-                switch event.charactersIgnoringModifiers?.lowercased() {
-                case "j": key = repeated ? nil : .j
-                case "k": key = repeated ? nil : .k
-                case "l": key = repeated ? nil : .l
-                case " ": key = repeated ? nil : .space
-                case "f": key = nil
-                default: key = nil
-                }
-                if event.charactersIgnoringModifiers?.lowercased() == "f", !repeated {
-                    Task { @MainActor in model.toggleFullscreen() }
-                    return nil
-                }
-            }
-            guard let key else { return event }
-            Task { @MainActor in model.handle(key) }
-            return nil
+    func bind(model: PlayerModel, view: NSView?) {
+        self.model = model
+        self.view = view
+    }
+
+    func open(_ url: URL) {
+        Task { @MainActor in
+            self.model?.open(url: url)
         }
     }
 
-    deinit {
-        if let token { NSEvent.removeMonitor(token) }
+    /// True when this window handled the key and the monitor should swallow it.
+    func consume(keyCode: UInt16, characters: String?, repeated: Bool, command: Bool, windowNumber: Int) -> Bool {
+        if command { return false }
+        guard let action = Self.action(keyCode: keyCode, characters: characters?.lowercased(), repeated: repeated) else {
+            return false
+        }
+        return MainActor.assumeIsolated {
+            guard let model = self.model else { return false }
+            guard let window = self.view?.window,
+                  window === NSApp.keyWindow,
+                  window.windowNumber == windowNumber else { return false }
+            switch action {
+            case .transport(let key):
+                model.handle(key)
+            case .fullscreen:
+                model.toggleFullscreen()
+            }
+            return true
+        }
+    }
+
+    private enum Action: Sendable {
+        case transport(TransportKey)
+        case fullscreen
+    }
+
+    private static func action(keyCode: UInt16, characters: String?, repeated: Bool) -> Action? {
+        switch keyCode {
+        case 123: return .transport(.stepBack)
+        case 124: return .transport(.stepForward)
+        case 115: return .transport(.jumpStart)
+        case 119: return .transport(.jumpEnd)
+        case 49: return repeated ? nil : .transport(.space)
+        default: break
+        }
+        switch characters {
+        case "j": return repeated ? nil : .transport(.j)
+        case "k": return repeated ? nil : .transport(.k)
+        case "l": return repeated ? nil : .transport(.l)
+        case " ": return repeated ? nil : .transport(.space)
+        case "f": return repeated ? nil : .fullscreen
+        default: return nil
+        }
+    }
+}
+
+@MainActor
+private final class KeyMonitor {
+    private var token: Any?
+    private let target = KeyTarget()
+
+    func install(model: PlayerModel, view: NSView) {
+        target.bind(model: model, view: view)
+        guard token == nil else { return }
+        let target = target
+        token = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            let consumed = target.consume(
+                keyCode: event.keyCode,
+                characters: event.charactersIgnoringModifiers,
+                repeated: event.isARepeat,
+                command: event.modifierFlags.contains(.command),
+                windowNumber: event.windowNumber
+            )
+            return consumed ? nil : event
+        }
+    }
+
+    func stop() {
+        if let token {
+            NSEvent.removeMonitor(token)
+            self.token = nil
+        }
     }
 }
 
@@ -236,7 +294,7 @@ final class MetalVideoView: NSView {
         pipeline = makePipeline()
     }
 
-    required init?(coder: NSCoder) { nil }
+    required init?(coder: NSCoder) { return nil }
 
     override func layout() {
         super.layout()
