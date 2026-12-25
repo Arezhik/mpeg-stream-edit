@@ -6,7 +6,7 @@ import SwiftUI
 public struct PlayerScreen: View {
     @Bindable var model: PlayerModel
     @State private var showingExport = false
-    @State private var exportRun: ExportRun?
+    @State private var exportRun = ExportRun()
 
     public init(model: PlayerModel) {
         self.model = model
@@ -23,9 +23,7 @@ public struct PlayerScreen: View {
             showExport()
         }
         .sheet(isPresented: $showingExport) {
-            if let exportRun {
-                ExportSheet(model: model, run: exportRun)
-            }
+            ExportSheet(model: model, run: exportRun)
         }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
@@ -159,7 +157,6 @@ public struct PlayerScreen: View {
 
     private func showExport() {
         guard model.phase == .ready, model.duration > 0 else { return }
-        if exportRun == nil { exportRun = ExportRun() }
         showingExport = true
     }
 
