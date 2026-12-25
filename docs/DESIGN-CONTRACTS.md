@@ -11,6 +11,16 @@ Locked. The timeline and export sheet sit on this. Do not snap to the nearest ke
 - Demux writes elementary files (`video.m2v`, `audio.ac3`, and so on) into the chosen directory. It does not invent `video.mp4`.
 - A plan that would overwrite a source path throws. Timestamp repair is on by default.
 
+## Phase 2 — Probe and export runner
+Locked.
+
+- Resolve ffmpeg and ffprobe from the app bundle `Resources/bin`, then Homebrew, then `/usr/local`. Do not assume `/usr/bin`.
+- Run `ExportPlan` steps in order. Write `concatFile` and create the output folder before each step.
+- Arguments stay an array. No shell.
+- Progress comes from `-progress pipe:1`. Unknown duration stays at 0 until the step ends. Updates are limited to 10 Hz, except the final mark.
+- A non-zero exit fails the job and keeps stderr. Cancel sends SIGTERM, then SIGKILL after 2 seconds.
+- Keyframe probe tries packet PTS, then best-effort frame time. An empty index is not an error. A crashed metadata probe is.
+
 ## Phase 3 — Player Viewport
 ### Goal
 Embed libmpv in SwiftUI for hardware-accelerated MPEG-2/VOB/TS playback with JKL shuttle.

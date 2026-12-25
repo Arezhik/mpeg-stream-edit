@@ -26,6 +26,10 @@ let package = Package(
             dependencies: ["MediaCore", "ProcessRunner"]
         ),
         .testTarget(
+            name: "ProcessRunnerTests",
+            dependencies: ["MediaCore", "ProcessRunner"]
+        ),
+        .testTarget(
             name: "PlayerBridgeTests",
             dependencies: ["PlayerBridge"]
         ),
