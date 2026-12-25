@@ -64,6 +64,15 @@ public struct PlaybackClock: Equatable, Sendable {
         }
     }
 
+    public mutating func seek(to seconds: TimeInterval) -> TransportCommand {
+        rate = 0
+        var next = seconds
+        if next < 0 { next = 0 }
+        if duration > 0 && next > duration { next = duration }
+        time = next
+        return .seek(next)
+    }
+
     private mutating func step(frames: Int) -> TransportCommand {
         rate = 0
         let frame = 1.0 / max(fps, 1)
