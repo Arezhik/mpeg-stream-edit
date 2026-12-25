@@ -5,6 +5,8 @@ import SwiftUI
 
 public struct PlayerScreen: View {
     @Bindable var model: PlayerModel
+    @State private var showingExport = false
+    @State private var exportRun: ExportRun?
 
     public init(model: PlayerModel) {
         self.model = model
@@ -17,9 +19,21 @@ public struct PlayerScreen: View {
             transport
         }
         .background(Color(nsColor: .windowBackgroundColor))
+        .onChange(of: model.exportRequest) { _, _ in
+            showExport()
+        }
+        .sheet(isPresented: $showingExport) {
+            if let exportRun {
+                ExportSheet(model: model, run: exportRun)
+            }
+        }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button("Open…", action: model.openPanel)
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Button("Export…", action: showExport)
+                    .disabled(model.phase != .ready || model.duration <= 0)
             }
             ToolbarItem(placement: .primaryAction) {
                 Button(action: model.toggleFullscreen) {
@@ -141,6 +155,12 @@ public struct PlayerScreen: View {
         .frame(height: 44)
         .background(Color(nsColor: .windowBackgroundColor))
         .overlay(alignment: .top) { Divider() }
+    }
+
+    private func showExport() {
+        guard model.phase == .ready, model.duration > 0 else { return }
+        if exportRun == nil { exportRun = ExportRun() }
+        showingExport = true
     }
 
     private func keyButton(_ symbol: String, _ help: String, _ key: TransportKey) -> some View {

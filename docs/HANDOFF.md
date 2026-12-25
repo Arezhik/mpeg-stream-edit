@@ -1,9 +1,9 @@
 # Handoff
 
-Read this, `AGENTS.md`, and `docs/DESIGN-CONTRACTS.md` before editing. Do not rebuild Phases 1–4.
+Read this, `AGENTS.md`, and `docs/DESIGN-CONTRACTS.md` before editing. Do not rebuild Phases 1–5.
 
 Repo: https://github.com/Arezhik/mpeg-stream-edit
-Phase 4 is in the commit that updated this file. The tree before that was `98eccd0`.
+Phase 5 is in the commit that updated this file. The tree before that was `aaa6273`.
 
 ## Product
 
@@ -56,6 +56,15 @@ Phase 4, timeline and marks. `Sources/MediaCore/TimelineFollow.swift` and `Sourc
 - `PlayerBridge` depends on `CMPV`, `MediaCore`, and `ProcessRunner`. `App/project.yml` links all three products. MediaCore and ProcessRunner still do not import AppKit, SwiftUI, or libmpv.
 - Scrub seeks are coalesced to about 20 Hz so a drag does not queue an exact seek per mouse move. `finishScrub` seeks to the release point.
 
+Phase 5, export and batch. `Sources/ProcessRunner/ExportQueue.swift`, `Sources/PlayerBridge/ExportSheet.swift`, `Sources/PlayerBridge/BatchScreen.swift`.
+
+- Export… is the toolbar button and ⌘E. The sheet offers Lossless Trim (the default), Lossless Join, Demux, and VideoToolbox. VideoToolbox has a deinterlace toggle. Stream copy stays the default.
+- The destination is a save panel, or a folder panel for demux. `ExportPrep.prepare` builds the plan. `ExportError.overwritesSource` is shown and does not start. A copy into `.mp4`, `.m4v`, or `.mov` shows `ExportPlan.warning` and waits for Export Anyway.
+- The plan is built from `PlayerModel.editSnapshot()`, a copy of the timeline and the probed streams, taken when the destination is chosen. `timeline.duration` is passed as the total. More than one span gets a temporary scratch directory, removed when the job ends.
+- `FFmpegRunner.start(plan:totalDuration:)` runs the session. The progress bar uses that stream, which is already limited to 10 Hz. Cancel calls `ExportSession.cancel()` (SIGTERM, then SIGKILL). A non-zero exit stays a failure. Missing ffmpeg is an error, not a crash.
+- `PlayerModel` does not start ffmpeg. `requestExport()` only asks the screen to present the sheet.
+- Batch Queue is ⌘⇧B. Drop a folder, or choose one. Each file is a whole-file lossless trim, probed off the main actor, written beside the source as `name.cut.ext` so the source path is never the destination. `ExportQueue` runs one or two of those jobs. A failed probe or a blocked plan fails that row and the queue continues.
+
 ## Do not redo
 
 - Do not snap In and Out both to the nearest keyframe.
@@ -66,22 +75,18 @@ Phase 4, timeline and marks. `Sources/MediaCore/TimelineFollow.swift` and `Sourc
 - Do not put `PlayerModel.time` back on the mpv source clock. Removed spans are not part of the timeline.
 - Do not pause the shuttle when skipping a cut. `reposition` exists so play continues. A user seek still uses `seek`, which pauses.
 - Do not fail playback because the probe failed or the keyframe index is empty.
+- Do not start an export from `PlayerModel` or the mpv engine. The sheet and the batch window call `FFmpegRunner`.
+- Do not skip `ExportPlan.warning`, and do not start a job that `ExportError.overwritesSource` would reject.
+- Do not run a third batch copy while two are already running. Do not write a batch output onto the source path.
 
-## Next work: Phase 5, export and batch
+## Next work
 
-Marks exist, so a cut can leave more than one span. Export without marks saves whatever the timeline still keeps, which is the whole file until Delete is used.
-
-- Save sheet: Lossless Trim, Join, Demux, VideoToolbox. Default is stream copy. Show `ExportPlan.warning` before a copy into `.mp4`, `.m4v`, or `.mov`.
-- Run `ExportSession` from `FFmpegRunner.start(plan:totalDuration:)`. Block a destination that would throw `ExportError.overwritesSource`. Progress UI at 10 Hz or slower. Cancel stops the session.
-- Pass `timeline.duration` as the total. A cut that needs more than one ffmpeg step needs `scratchDirectory`.
-- Then a folder drop queue, one or two copy jobs at a time.
-
-`PlayerModel` does not start an export yet. Keep the sheet off the player engine: build the plan from the `ProjectTimeline` the player already holds, and run it on `FFmpegRunner`.
+The save path the friend asked for is in the app: open a plain MPEG-2, cut, export with stream copy. Packaging is what is left. Put arm64 `ffmpeg` and `ffprobe` in `App/Resources/bin/`, then a Developer ID notarized DMG. No Mac App Store sandbox.
 
 ## Rules that still bind
 
 - Swift 6, strict concurrency, warnings as errors.
-- `Sendable` models across actors. The player already uses `MainBox` and `KeyTarget` (`nonisolated(unsafe)` weak refs plus `MainActor.assumeIsolated`) so key and drop callbacks do not capture `PlayerModel` directly. Follow that pattern.
+- `Sendable` models across actors. The player already uses `MainBox` and `KeyTarget` (`nonisolated(unsafe)` weak refs plus `MainActor.assumeIsolated`) so key and drop callbacks do not capture `PlayerModel` directly. The batch drop uses the same pattern (`BatchDrop`). Follow that pattern.
 - No Mac App Store sandbox. Distribution is a Developer ID notarized DMG. Bundle id `com.arezhik.MPEGStreamEdit`. macOS 14.
 - One milestone at a time. Arezhik runs `swift test` on a Mac before calling it done. This environment has no Swift toolchain, so a green local claim is not a substitute.
 

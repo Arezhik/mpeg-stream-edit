@@ -67,3 +67,7 @@ Single-file Save As (copy/demux/transcode) + folder drop batch queue.
 - Default stream copy. VideoToolbox is the plan's encode step only
 - Block a destination that `ExportError.overwritesSource` would reject
 - SIGTERM then SIGKILL on cancel
+- The sheet and the batch window call `FFmpegRunner`. `PlayerModel` only hands over a copy of the timeline. It does not start ffmpeg.
+- Show `ExportPlan.warning` and wait before a stream copy into `.mp4`, `.m4v`, or `.mov`.
+- Pass `timeline.duration` as the total. More than one span supplies `scratchDirectory`.
+- Batch jobs are whole-file lossless trims, one or two at a time, written beside the source as `name.cut.ext`.

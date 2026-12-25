@@ -3,7 +3,9 @@ import PlayerBridge
 
 @main
 struct MPEGStreamEditApp: App {
+    @Environment(\.openWindow) private var openWindow
     @State private var model = PlayerModel()
+    @State private var batch = BatchController()
 
     var body: some Scene {
         WindowGroup {
@@ -16,6 +18,19 @@ struct MPEGStreamEditApp: App {
                 Button("Open…") { model.openPanel() }
                     .keyboardShortcut("o")
             }
+            CommandGroup(after: .newItem) {
+                Button("Export…") { model.requestExport() }
+                    .keyboardShortcut("e")
+                    .disabled(model.phase != .ready || model.duration <= 0)
+                Button("Batch Queue") { openWindow(id: "batch") }
+                    .keyboardShortcut("b", modifiers: [.command, .shift])
+            }
         }
+
+        Window("Batch", id: "batch") {
+            BatchScreen(controller: batch)
+                .frame(minWidth: 420, minHeight: 320)
+        }
+        .defaultSize(width: 560, height: 420)
     }
 }

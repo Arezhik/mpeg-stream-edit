@@ -14,6 +14,11 @@ public enum PlayerPhase: Equatable, Sendable {
     case missingLibrary
 }
 
+struct EditSnapshot: Equatable {
+    var timeline: ProjectTimeline
+    var streams: [MediaStream]
+}
+
 @MainActor
 @Observable
 public final class PlayerModel {
@@ -29,6 +34,8 @@ public final class PlayerModel {
     public private(set) var inMark: TimeInterval?
     public private(set) var outMark: TimeInterval?
     public private(set) var markNote: String?
+    /// Incremented by Export…. The screen presents the sheet. This does not start ffmpeg.
+    public private(set) var exportRequest = 0
     public var volume: Double = 1 {
         didSet { engine.setVolume(volume) }
     }
@@ -260,6 +267,16 @@ public final class PlayerModel {
 
     public func toggleFullscreen() {
         NSApp.keyWindow?.toggleFullScreen(nil)
+    }
+
+    public func requestExport() {
+        guard phase == .ready, timeline.duration > 0 else { return }
+        exportRequest += 1
+    }
+
+    func editSnapshot() -> EditSnapshot? {
+        guard phase == .ready, timeline.duration > 0 else { return nil }
+        return EditSnapshot(timeline: timeline, streams: asset?.streams ?? [])
     }
 
     fileprivate func apply(_ snapshot: EngineSnapshot) {

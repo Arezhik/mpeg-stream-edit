@@ -15,7 +15,7 @@ Existing MPEG-2 tools only convert formats. This one edits the stream in place, 
 - Direct distribution (not Mac App Store)
 
 ## Status
-The edit model plans every kept segment, keeps audio, and snaps In backward and Out forward. The runner uses a bundled or Homebrew ffmpeg, returns the real exit status, and cancels with SIGTERM then SIGKILL. The player is in the tree: JKL shuttle, frame step, click-to-seek, and a Metal viewport. The timeline sits under the picture: keyframe ticks, In and Out marks that snap when you release the handle, and Delete to cut that span. Playback time is the kept timeline, so a removed section is skipped. The export sheet and batch queue are not built yet.
+The edit model plans every kept segment, keeps audio, and snaps In backward and Out forward. The runner uses a bundled or Homebrew ffmpeg, returns the real exit status, and cancels with SIGTERM then SIGKILL. The player is in the tree: JKL shuttle, frame step, click-to-seek, and a Metal viewport. The timeline sits under the picture: keyframe ticks, In and Out marks that snap when you release the handle, and Delete to cut that span. Playback time is the kept timeline, so a removed section is skipped. Export… writes that timeline with stream copy by default. A folder drop runs one or two of those copies at a time.
 
 ## Run on a Mac
 Install libmpv (`brew install mpv`) so `libmpv.2.dylib` is on the machine, then generate the Xcode project from `App/`:
