@@ -2,8 +2,6 @@
 import AppKit
 import Observation
 import UniformTypeIdentifiers
-#endif
-import Foundation
 
 public enum PlayerPhase: Equatable, Sendable {
     case empty
@@ -14,7 +12,6 @@ public enum PlayerPhase: Equatable, Sendable {
     case missingLibrary
 }
 
-#if os(macOS)
 @MainActor
 @Observable
 public final class PlayerModel {
@@ -39,7 +36,7 @@ public final class PlayerModel {
 
     public init() {
         engine = MPVEngine()
-        box.model = self
+        box.bind(self)
         let box = self.box
         engine.onSnapshot = { box.apply($0) }
         engine.onFrame = { box.present($0) }
@@ -101,7 +98,7 @@ public final class PlayerModel {
 
     public func seek(fraction: Double) {
         guard duration > 0 else { return }
-        let command = clock.seek(to: fraction * duration)
+        let command = clock.seek(to: min(max(0, fraction), 1) * duration)
         time = clock.time
         shuttleRate = clock.rate
         engine.perform(command)
@@ -128,19 +125,16 @@ public final class PlayerModel {
         if snapshot.displayWidth > 0 && snapshot.displayHeight > 0 {
             displayAspect = Double(snapshot.displayWidth) / Double(snapshot.displayHeight)
         }
-        if snapshot.time >= 0 && snapshot.duration > 0 {
+        if snapshot.duration > 0 && snapshot.time >= 0 {
             time = snapshot.time
             clock.time = snapshot.time
-        }
-        if snapshot.fileLoaded && phase == .loading && sawFrame {
-            phase = .ready
         }
         if snapshot.endError {
             if sawFrame {
                 showDamageBanner = true
             } else {
                 phase = .unsupported
-                statusDetail = "This file can’t be played"
+                statusDetail = "This file can't be played"
             }
         }
     }
@@ -160,7 +154,7 @@ private final class MainBox: @unchecked Sendable {
     private let lock = NSLock()
     private weak var model: PlayerModel?
 
-    func setModel(_ model: PlayerModel) {
+    func bind(_ model: PlayerModel) {
         lock.lock()
         self.model = model
         lock.unlock()
@@ -178,20 +172,6 @@ private final class MainBox: @unchecked Sendable {
         let model = self.model
         lock.unlock()
         Task { @MainActor in model?.present(frame) }
-    }
-}
-
-private extension MainBox {
-    var modelSetter: PlayerModel? {
-        get { nil }
-        set { if let newValue { setModel(newValue) } }
-    }
-}
-
-extension MainBox {
-    var model: PlayerModel? {
-        get { nil }
-        set { if let newValue { setModel(newValue) } }
     }
 }
 #endif
