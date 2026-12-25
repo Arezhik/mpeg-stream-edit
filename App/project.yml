@@ -26,5 +26,7 @@ targets:
         INFOPLIST_KEY_CFBundleDisplayName: MPEG Stream Edit
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.video
         MACOSX_DEPLOYMENT_TARGET: "14.0"
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
         ENABLE_HARDENED_RUNTIME: YES
         CODE_SIGN_STYLE: Automatic
