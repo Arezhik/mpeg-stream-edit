@@ -34,3 +34,12 @@ targets:
         SWIFT_STRICT_CONCURRENCY: complete
         ENABLE_HARDENED_RUNTIME: YES
         CODE_SIGN_STYLE: Automatic
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/../Frameworks"
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+    postBuildScripts:
+      - name: Bundle deps
+        basedOnDependencyAnalysis: false
+        script: |
+          if [ "${BUNDLE_DEPS:-0}" = "1" ]; then "$SRCROOT/../scripts/bundle-deps.sh" "$TARGET_BUILD_DIR/$FULL_PRODUCT_NAME"; fi

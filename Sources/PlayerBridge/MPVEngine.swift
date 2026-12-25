@@ -246,19 +246,27 @@ private func wakeupThunk(_ user: UnsafeMutableRawPointer?) {
     Unmanaged<Wakeup>.fromOpaque(user).takeUnretainedValue().fire()
 }
 
-enum MPVLibrary {
-    static func path() -> String {
-        let bundled = Bundle.main.resourceURL.map {
-            [
-                $0.appendingPathComponent("libmpv.2.dylib").path,
-                $0.appendingPathComponent("bin/libmpv.2.dylib").path,
-            ]
-        } ?? []
-        let candidates = bundled + [
-            "/opt/homebrew/lib/libmpv.2.dylib",
-            "/usr/local/lib/libmpv.2.dylib",
-            "libmpv.2.dylib",
-        ]
-        return candidates.first { $0 == "libmpv.2.dylib" || FileManager.default.fileExists(atPath: $0) } ?? "libmpv.2.dylib"
+/// `Contents/Frameworks` first, then bundle Resources, then Homebrew.
+internal enum MPVLibrary {
+    static func path(
+        frameworksDirectory: URL? = Bundle.main.privateFrameworksURL,
+        resourceDirectory: URL? = Bundle.main.resourceURL,
+        searchPaths: [String] = ["/opt/homebrew/lib", "/usr/local/lib"],
+        exists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
+    ) -> String {
+        let name = "libmpv.2.dylib"
+        var candidates: [String] = []
+        if let frameworksDirectory {
+            candidates.append(frameworksDirectory.appendingPathComponent(name).path)
+        }
+        if let resourceDirectory {
+            candidates.append(resourceDirectory.appendingPathComponent(name).path)
+            candidates.append(resourceDirectory.appendingPathComponent("bin").appendingPathComponent(name).path)
+        }
+        candidates += searchPaths.map {
+            URL(fileURLWithPath: $0, isDirectory: true).appendingPathComponent(name).path
+        }
+        candidates.append(name)
+        return candidates.first { $0 == name || exists($0) } ?? name
     }
 }
