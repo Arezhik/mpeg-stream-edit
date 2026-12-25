@@ -10,12 +10,23 @@ public enum ExportPreset: Equatable, Sendable {
 public struct ConcatFile: Equatable, Sendable {
     public var path: String
     public var contents: String
+
+    public init(path: String, contents: String) {
+        self.path = path
+        self.contents = contents
+    }
 }
 
 public struct ExportStep: Equatable, Sendable {
     public var arguments: [String]
     public var outputs: [String]
     public var concatFile: ConcatFile?
+
+    public init(arguments: [String], outputs: [String], concatFile: ConcatFile? = nil) {
+        self.arguments = arguments
+        self.outputs = outputs
+        self.concatFile = concatFile
+    }
 }
 
 public struct ExportPlan: Equatable, Sendable {

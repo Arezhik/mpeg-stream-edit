@@ -79,7 +79,7 @@ extension ProjectTimeline {
             return unchanged
         }
         let direct = asset.snap(point.sourceTime, direction: direction, fps: fps)
-        if let mapped = timelineTime(sourceURL: asset.url, sourceTime: direct.time),
+        if let mapped = self.timelineTime(sourceURL: asset.url, sourceTime: direct.time),
            accepts(mapped, direction: direction, sample: sample) {
             return MarkPlacement(
                 timelineTime: mapped,
@@ -95,7 +95,7 @@ extension ProjectTimeline {
             ordered = asset.keyframes.filter { $0 >= point.sourceTime - editSliver }
         }
         for key in ordered {
-            guard let mapped = timelineTime(sourceURL: asset.url, sourceTime: key),
+            guard let mapped = self.timelineTime(sourceURL: asset.url, sourceTime: key),
                   accepts(mapped, direction: direction, sample: sample) else { continue }
             return MarkPlacement(
                 timelineTime: mapped,

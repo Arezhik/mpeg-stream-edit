@@ -150,14 +150,15 @@ final class ProcessRunnerTests: XCTestCase {
         let timeline = ProjectTimeline.whole(url: URL(fileURLWithPath: "/in.mpg"), duration: 5)
         let plan = try CommandBuilder.plan(timeline: timeline, preset: .losslessTrim, outputPath: output.path)
         let session = FFmpegRunner(executable: fake).start(plan: plan, totalDuration: 5)
-        var seen: [JobProgress] = []
-        let collect = Task {
+        let collect = Task { () -> [JobProgress] in
+            var seen: [JobProgress] = []
             for await event in session.progress {
                 seen.append(event)
             }
+            return seen
         }
         try await session.value()
-        await collect.value
+        let seen = await collect.value
         XCTAssertTrue(seen.contains { $0.speed == "2.0x" && abs($0.fraction - 0.5) < 0.000_1 })
         XCTAssertEqual(seen.last?.fraction ?? 0, 1, accuracy: 0.000_1)
         XCTAssertFalse(FFmpegRunner.progressPrefix.contains("/bin/sh"))
