@@ -87,6 +87,8 @@ public final class MPVEngine: @unchecked Sendable {
             case .seek(let time):
                 _ = mpv_shim_set_flag(ctx, "pause", 1)
                 _ = mpv_shim_command(ctx, "seek", String(time), "absolute+exact", nil)
+            case .reposition(let time):
+                _ = mpv_shim_command(ctx, "seek", String(time), "absolute+exact", nil)
             case .frameStep(let frames):
                 _ = mpv_shim_set_flag(ctx, "pause", 1)
                 let name = frames >= 0 ? "frame-step" : "frame-back-step"

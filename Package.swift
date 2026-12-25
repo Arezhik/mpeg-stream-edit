@@ -20,7 +20,7 @@ let package = Package(
                 .linkedLibrary("dl", .when(platforms: [.linux])),
             ]
         ),
-        .target(name: "PlayerBridge", dependencies: ["CMPV"]),
+        .target(name: "PlayerBridge", dependencies: ["CMPV", "MediaCore", "ProcessRunner"]),
         .testTarget(
             name: "MediaCoreTests",
             dependencies: ["MediaCore", "ProcessRunner"]

@@ -10,6 +10,8 @@ public enum TransportCommand: Equatable, Sendable {
     case pause
     case play(rate: Double)
     case seek(TimeInterval)
+    /// Absolute seek that leaves pause and speed alone, so playback can skip a removed span.
+    case reposition(TimeInterval)
     case frameStep(Int)
 }
 

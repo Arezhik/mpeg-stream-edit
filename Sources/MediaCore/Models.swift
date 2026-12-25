@@ -197,8 +197,8 @@ public struct ProjectTimeline: Equatable, Sendable {
         for (offset, segment) in segments.enumerated() {
             let end = cursor + segment.duration
             let isLast = offset == segments.count - 1
-            if timelineTime < end || (isLast && timelineTime <= end + sliver) {
-                if timelineTime > end + sliver { return nil }
+            if timelineTime < end || (isLast && timelineTime <= end + editSliver) {
+                if timelineTime > end + editSliver { return nil }
                 let local = min(max(timelineTime, cursor), end) - cursor
                 return TimelinePoint(
                     segmentID: segment.id,
@@ -230,7 +230,7 @@ public struct ProjectTimeline: Equatable, Sendable {
         if lower < 0 { lower = 0 }
         let total = duration
         if upper > total { upper = total }
-        if upper - lower <= sliver { return nil }
+        if upper - lower <= editSliver { return nil }
         return (lower, upper)
     }
 
@@ -243,7 +243,7 @@ public struct ProjectTimeline: Equatable, Sendable {
             cursor = segEnd
             let overlapStart = max(rangeStart, segStart)
             let overlapEnd = min(rangeEnd, segEnd)
-            let overlaps = overlapEnd - overlapStart > sliver
+            let overlaps = overlapEnd - overlapStart > editSliver
 
             func source(_ timeline: TimeInterval) -> TimeInterval {
                 segment.inPoint + (timeline - segStart)
@@ -256,20 +256,40 @@ public struct ProjectTimeline: Equatable, Sendable {
             if keepingOverlap {
                 let start = source(overlapStart)
                 let end = source(overlapEnd)
-                if end - start > sliver {
+                if end - start > editSliver {
                     kept.append(EditSegment(sourceURL: segment.sourceURL, inPoint: start, outPoint: end))
                 }
                 continue
             }
-            if overlapStart - segStart > sliver {
+            if overlapStart - segStart > editSliver {
                 kept.append(EditSegment(sourceURL: segment.sourceURL, inPoint: segment.inPoint, outPoint: source(overlapStart)))
             }
-            if segEnd - overlapEnd > sliver {
+            if segEnd - overlapEnd > editSliver {
                 kept.append(EditSegment(sourceURL: segment.sourceURL, inPoint: source(overlapEnd), outPoint: segment.outPoint))
             }
         }
         return kept
     }
+
+    /// Timeline time of the playhead after `remove(from:to:)`. A cut that does nothing leaves it.
+    public func playhead(afterRemovingFrom start: TimeInterval, to end: TimeInterval, was playhead: TimeInterval) -> TimeInterval {
+        guard let range = clamped(start, end) else {
+            return min(max(playhead, 0), duration)
+        }
+        let span = range.1 - range.0
+        let next: TimeInterval
+        if playhead >= range.0 && playhead < range.1 {
+            next = range.0
+        } else if playhead >= range.1 {
+            next = playhead - span
+        } else {
+            next = playhead
+        }
+        let remaining = duration - span
+        if next < 0 || remaining <= 0 { return 0 }
+        if next > remaining { return remaining }
+        return next
+    }
 }
 
-private let sliver = 0.000_5
+let editSliver = 0.000_5

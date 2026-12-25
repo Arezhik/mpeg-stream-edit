@@ -13,6 +13,7 @@ public struct PlayerScreen: View {
     public var body: some View {
         VStack(spacing: 0) {
             video
+            TimelineScrubber(model: model)
             transport
         }
         .background(Color(nsColor: .windowBackgroundColor))
@@ -45,6 +46,22 @@ public struct PlayerScreen: View {
                         Spacer()
                     }
                     .padding(12)
+                }
+                if let note = model.markNote {
+                    VStack {
+                        Spacer()
+                        HStack {
+                            Spacer()
+                            Text(note)
+                                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(.black.opacity(0.72), in: Capsule())
+                                .foregroundStyle(.white)
+                        }
+                    }
+                    .padding(12)
+                    .allowsHitTesting(false)
                 }
                 overlay
             }
@@ -211,6 +228,12 @@ private final class KeyTarget: @unchecked Sendable {
                 model.handle(key)
             case .fullscreen:
                 model.toggleFullscreen()
+            case .markIn:
+                model.setInAtPlayhead()
+            case .markOut:
+                model.setOutAtPlayhead()
+            case .deleteSelection:
+                model.deleteSelection()
             }
             return true
         }
@@ -219,6 +242,9 @@ private final class KeyTarget: @unchecked Sendable {
     private enum Action: Sendable {
         case transport(TransportKey)
         case fullscreen
+        case markIn
+        case markOut
+        case deleteSelection
     }
 
     private static func action(keyCode: UInt16, characters: String?, repeated: Bool) -> Action? {
@@ -228,6 +254,7 @@ private final class KeyTarget: @unchecked Sendable {
         case 115: return .transport(.jumpStart)
         case 119: return .transport(.jumpEnd)
         case 49: return repeated ? nil : .transport(.space)
+        case 51, 117: return .deleteSelection
         default: break
         }
         switch characters {
@@ -236,6 +263,8 @@ private final class KeyTarget: @unchecked Sendable {
         case "l": return repeated ? nil : .transport(.l)
         case " ": return repeated ? nil : .transport(.space)
         case "f": return repeated ? nil : .fullscreen
+        case "i": return repeated ? nil : .markIn
+        case "o": return repeated ? nil : .markOut
         default: return nil
         }
     }

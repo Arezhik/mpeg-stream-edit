@@ -1,6 +1,8 @@
 #if os(macOS)
 import AppKit
+import MediaCore
 import Observation
+import ProcessRunner
 import UniformTypeIdentifiers
 
 public enum PlayerPhase: Equatable, Sendable {
@@ -16,6 +18,7 @@ public enum PlayerPhase: Equatable, Sendable {
 @Observable
 public final class PlayerModel {
     public private(set) var phase: PlayerPhase = .empty
+    /// Timeline time. Kept spans are concatenated, so this is not the mpv clock.
     public private(set) var time: TimeInterval = 0
     public private(set) var duration: TimeInterval = 0
     public private(set) var fps: Double = 29.97
@@ -23,15 +26,45 @@ public final class PlayerModel {
     public private(set) var shuttleRate: Double = 0
     public private(set) var showDamageBanner = false
     public private(set) var statusDetail: String?
+    public private(set) var inMark: TimeInterval?
+    public private(set) var outMark: TimeInterval?
+    public private(set) var markNote: String?
     public var volume: Double = 1 {
         didSet { engine.setVolume(volume) }
     }
 
     public var frameHandler: (@MainActor (FrameBuffer) -> Void)?
 
+    public var keyframeTimes: [TimeInterval] {
+        guard let asset, let openedURL else { return [] }
+        return timeline.keyframeTimes(sourceURL: openedURL, keyframes: asset.keyframes)
+    }
+
     private var clock = PlaybackClock()
     private var sawFrame = false
+    private var timeline = ProjectTimeline()
+    private var timelineEdited = false
+    private var asset: MediaAsset?
+    private var openedURL: URL?
+    private var openedPath: String?
+    private var loadedPath: String?
+    private var activeSegmentID: UUID?
+    private var mpvFrameRate: Double = 0
+    private var lockedProbeDuration = false
+    private var awaitingFile = false
+    private var pendingSourceTime: TimeInterval?
+    private var pendingPause = false
+    private var jumpTarget: TimelinePoint?
+    private var jumpMisses = 0
+    private var holdPlayheadUntil = Date.distantPast
+    private var heldSource: TimeInterval = 0
+    private var scrubbing = false
+    private var scrubTarget: TimeInterval?
+    private var scrubArmed = false
+    private var scrubGeneration = 0
+    private var lastScrubSent = Date.distantPast
     nonisolated private let engine: MPVEngine
+    nonisolated private let probeGate = ProbeGate()
     private let box = MainBox()
 
     public init() {
@@ -44,6 +77,7 @@ public final class PlayerModel {
     }
 
     deinit {
+        probeGate.cancel()
         engine.shutdown()
     }
 
@@ -73,8 +107,32 @@ public final class PlayerModel {
         clock = PlaybackClock()
         time = 0
         duration = 0
+        fps = 29.97
         shuttleRate = 0
+        mpvFrameRate = 0
+        lockedProbeDuration = false
+        timelineEdited = false
+        asset = nil
+        inMark = nil
+        outMark = nil
+        markNote = nil
+        jumpTarget = nil
+        jumpMisses = 0
+        holdPlayheadUntil = .distantPast
+        scrubbing = false
+        scrubTarget = nil
+        scrubArmed = false
+        scrubGeneration += 1
+        pendingSourceTime = nil
+        pendingPause = false
+        openedURL = url
+        openedPath = url.path
+        loadedPath = url.path
+        timeline = ProjectTimeline.whole(url: url, duration: 0)
+        activeSegmentID = timeline.segments.first?.id
+        awaitingFile = true
         engine.load(path: url.path)
+        startProbe(path: url.path)
     }
 
     public func openPanel() {
@@ -90,18 +148,114 @@ public final class PlayerModel {
 
     public func handle(_ key: TransportKey) {
         guard phase == .ready || phase == .loading else { return }
+        scrubbing = false
         let command = clock.handle(key)
-        time = clock.time
         shuttleRate = clock.rate
-        engine.perform(command)
+        switch command {
+        case .seek(let timelineTime):
+            seek(timeline: timelineTime, pausing: true)
+        case .play:
+            scrubbing = false
+            holdPlayheadUntil = .distantPast
+            engine.perform(command)
+        case .pause, .reposition:
+            engine.perform(command)
+        case .frameStep:
+            time = clock.time
+            engine.perform(command)
+        }
     }
 
     public func seek(fraction: Double) {
         guard duration > 0 else { return }
-        let command = clock.seek(to: min(max(0, fraction), 1) * duration)
-        time = clock.time
+        seek(to: min(max(0, fraction), 1) * duration)
+        finishScrub()
+    }
+
+    /// Scrub to a timeline time. mpv seeks are coalesced so a drag cannot queue hundreds of exact seeks.
+    public func seek(to timelineTime: TimeInterval) {
+        guard duration > 0 else { return }
+        let clamped = min(max(timelineTime, 0), duration)
+        clock.duration = duration
+        _ = clock.seek(to: clamped)
         shuttleRate = clock.rate
-        engine.perform(command)
+        scrubbing = true
+        holdPlayhead(source: timeline.point(at: clamped)?.sourceTime ?? clamped)
+        jumpTarget = nil
+        time = clock.time
+        scrubTarget = clamped
+        let generation = scrubGeneration
+        let now = Date()
+        if now.timeIntervalSince(lastScrubSent) >= 0.05 {
+            flushScrub()
+            return
+        }
+        guard !scrubArmed else { return }
+        scrubArmed = true
+        let delay = 0.05 - now.timeIntervalSince(lastScrubSent)
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(max(0, delay) * 1_000_000_000))
+            guard generation == self.scrubGeneration else { return }
+            self.scrubArmed = false
+            self.flushScrub()
+        }
+    }
+
+    public func finishScrub() {
+        scrubbing = false
+        scrubArmed = false
+        flushScrub()
+    }
+
+    public func setInAtPlayhead() {
+        place(.markIn, at: time)
+    }
+
+    public func setOutAtPlayhead() {
+        place(.markOut, at: time)
+    }
+
+    public func previewIn(at timelineTime: TimeInterval) {
+        guard duration > 0 else { return }
+        inMark = min(max(timelineTime, 0), duration)
+        markNote = nil
+    }
+
+    public func previewOut(at timelineTime: TimeInterval) {
+        guard duration > 0 else { return }
+        outMark = min(max(timelineTime, 0), duration)
+        markNote = nil
+    }
+
+    public func commitIn() {
+        commit(.markIn)
+    }
+
+    public func commitOut() {
+        commit(.markOut)
+    }
+
+    public func deleteSelection() {
+        guard let start = inMark, let end = outMark else { return }
+        let next = timeline.playhead(afterRemovingFrom: start, to: end, was: time)
+        let before = timeline
+        timeline.remove(from: start, to: end)
+        guard timeline != before else { return }
+        timelineEdited = true
+        inMark = nil
+        outMark = nil
+        markNote = nil
+        duration = timeline.duration
+        clock.duration = duration
+        if duration > 0 {
+            seek(timeline: next, pausing: true)
+        } else {
+            time = 0
+            clock.time = 0
+            shuttleRate = 0
+            _ = clock.handle(.k)
+            engine.perform(.pause)
+        }
     }
 
     public func toggleFullscreen() {
@@ -114,28 +268,41 @@ public final class PlayerModel {
             statusDetail = message
             return
         }
-        if snapshot.duration > 0 {
-            duration = snapshot.duration
-            clock.duration = snapshot.duration
+        if snapshot.fps > 0 {
+            mpvFrameRate = snapshot.fps
         }
-        if snapshot.fps > 1 {
-            fps = snapshot.fps
-            clock.fps = snapshot.fps
-        }
+        noteFrameRate()
         if snapshot.displayWidth > 0 && snapshot.displayHeight > 0 {
             displayAspect = Double(snapshot.displayWidth) / Double(snapshot.displayHeight)
-        }
-        if snapshot.duration > 0 && snapshot.time >= 0 {
-            time = snapshot.time
-            clock.time = snapshot.time
         }
         if snapshot.endError {
             if sawFrame {
                 showDamageBanner = true
-            } else {
+            } else if phase == .loading || phase == .ready {
                 phase = .unsupported
                 statusDetail = "This file can't be played"
             }
+        }
+        if phase == .missingLibrary || phase == .unsupported { return }
+
+        let blocked = awaitingFile && !snapshot.fileLoaded
+        if snapshot.fileLoaded {
+            awaitingFile = false
+            if let pending = pendingSourceTime {
+                pendingSourceTime = nil
+                noteDuration(snapshot.duration)
+                if pendingPause {
+                    engine.perform(.seek(pending))
+                } else {
+                    engine.perform(.reposition(pending))
+                }
+                return
+            }
+        }
+        if blocked { return }
+        noteDuration(snapshot.duration)
+        if snapshot.duration > 0 && snapshot.time >= 0 {
+            ingest(sourceTime: snapshot.time)
         }
     }
 
@@ -143,6 +310,220 @@ public final class PlayerModel {
         sawFrame = true
         if phase == .loading { phase = .ready }
         frameHandler?(frame)
+    }
+
+    fileprivate func adoptProbe(_ asset: MediaAsset) {
+        guard asset.url.path == openedPath else { return }
+        self.asset = asset
+        if let seconds = asset.duration, seconds > 0 {
+            lockedProbeDuration = true
+            installUnedited(seconds)
+        }
+        noteFrameRate()
+    }
+
+    private func startProbe(path: String) {
+        let resources = Bundle.main.resourceURL
+        let box = box
+        probeGate.replace(Task.detached {
+            guard let asset = await FileProbe.asset(path: path, resources: resources) else { return }
+            box.deliverProbe(asset)
+        })
+    }
+
+    private func noteFrameRate() {
+        if mpvFrameRate >= 1 && mpvFrameRate <= 120 {
+            fps = mpvFrameRate
+            clock.fps = fps
+            return
+        }
+        if let probed = probedFrameRate {
+            fps = probed
+            clock.fps = fps
+        }
+    }
+
+    private var probedFrameRate: Double? {
+        guard let streams = asset?.streams else { return nil }
+        for stream in streams where stream.codecType == "video" {
+            if let rate = stream.frameRate, rate >= 1, rate <= 120 {
+                return rate
+            }
+        }
+        return nil
+    }
+
+    private func noteDuration(_ reported: TimeInterval) {
+        guard reported > 0 else { return }
+        if lockedProbeDuration {
+            duration = timeline.duration
+            clock.duration = duration
+            return
+        }
+        installUnedited(reported)
+    }
+
+    private func installUnedited(_ seconds: TimeInterval) {
+        guard !timelineEdited, seconds > 0, let openedURL else { return }
+        if timeline.duration > 0, abs(timeline.duration - seconds) < 0.05 {
+            duration = timeline.duration
+            clock.duration = duration
+            return
+        }
+        timeline = ProjectTimeline.whole(url: openedURL, duration: seconds)
+        activeSegmentID = timeline.segments.first?.id
+        duration = timeline.duration
+        clock.duration = duration
+        if let inMark, inMark > duration { self.inMark = duration }
+        if let outMark, outMark > duration { self.outMark = duration }
+    }
+
+    private func ingest(sourceTime: TimeInterval) {
+        guard timeline.duration > 0, let loadedPath, !scrubbing else { return }
+        let sourceURL = URL(fileURLWithPath: loadedPath)
+        guard let result = timeline.follow(
+            sourceURL: sourceURL,
+            sourceTime: sourceTime,
+            segmentID: activeSegmentID,
+            forward: shuttleRate >= 0
+        ) else { return }
+
+        if let target = jumpTarget {
+            if case .inside(let point) = result, point.segmentID == target.segmentID {
+                jumpTarget = nil
+                jumpMisses = 0
+                show(point)
+            } else {
+                jumpMisses += 1
+                if jumpMisses > 40 {
+                    jumpTarget = nil
+                    jumpMisses = 0
+                }
+            }
+            return
+        }
+
+        if shuttleRate == 0, Date() < holdPlayheadUntil {
+            if case .inside(let point) = result, abs(sourceTime - heldSource) < 0.2 {
+                holdPlayheadUntil = .distantPast
+                show(point)
+            }
+            return
+        }
+
+        switch result {
+        case .inside(let point):
+            show(point)
+        case .jump(let point):
+            beginJump(point, pausing: false)
+        case .ended(let point):
+            _ = clock.handle(.k)
+            shuttleRate = clock.rate
+            beginJump(point, pausing: true)
+        }
+    }
+
+    private func beginJump(_ point: TimelinePoint, pausing: Bool) {
+        jumpTarget = point
+        jumpMisses = 0
+        activeSegmentID = point.segmentID
+        show(point)
+        performSourceSeek(point, pausing: pausing)
+    }
+
+    private func show(_ point: TimelinePoint) {
+        activeSegmentID = point.segmentID
+        duration = timeline.duration
+        clock.duration = duration
+        clock.time = point.timelineTime
+        time = point.timelineTime
+    }
+
+    private func seek(timeline timelineTime: TimeInterval, pausing: Bool) {
+        let total = timeline.duration
+        guard total > 0 else { return }
+        var target = timelineTime
+        if target < 0 { target = 0 }
+        if target > total { target = total }
+        guard let point = timeline.point(at: target) else { return }
+        duration = total
+        clock.duration = total
+        if pausing {
+            shuttleRate = 0
+            _ = clock.seek(to: point.timelineTime)
+            holdPlayhead(source: point.sourceTime)
+        } else {
+            clock.time = point.timelineTime
+        }
+        time = point.timelineTime
+        jumpTarget = nil
+        jumpMisses = 0
+        activeSegmentID = point.segmentID
+        performSourceSeek(point, pausing: pausing)
+    }
+
+    private func performSourceSeek(_ point: TimelinePoint, pausing: Bool) {
+        let path = point.sourceURL.path
+        if loadedPath != path {
+            loadedPath = path
+            awaitingFile = true
+            pendingSourceTime = point.sourceTime
+            pendingPause = pausing
+            engine.load(path: path)
+            return
+        }
+        if pausing {
+            engine.perform(.seek(point.sourceTime))
+        } else {
+            engine.perform(.reposition(point.sourceTime))
+        }
+    }
+
+    private func holdPlayhead(source: TimeInterval) {
+        heldSource = source
+        holdPlayheadUntil = Date().addingTimeInterval(2)
+    }
+
+    private func flushScrub() {
+        guard let target = scrubTarget else { return }
+        scrubTarget = nil
+        lastScrubSent = Date()
+        seek(timeline: target, pausing: true)
+    }
+
+    private func place(_ edge: MarkEdge, at timelineTime: TimeInterval) {
+        guard duration > 0 else { return }
+        assign(edge, snapped(edge, min(max(timelineTime, 0), duration)))
+    }
+
+    private func commit(_ edge: MarkEdge) {
+        let current: TimeInterval?
+        switch edge {
+        case .markIn:
+            current = inMark
+        case .markOut:
+            current = outMark
+        }
+        guard let current else { return }
+        assign(edge, snapped(edge, current))
+    }
+
+    private func assign(_ edge: MarkEdge, _ placed: MarkPlacement) {
+        switch edge {
+        case .markIn:
+            inMark = placed.timelineTime
+        case .markOut:
+            outMark = placed.timelineTime
+        }
+        markNote = MarkNote.text(edge: edge, frames: placed.framesMoved)
+    }
+
+    private func snapped(_ edge: MarkEdge, _ timelineTime: TimeInterval) -> MarkPlacement {
+        guard let asset else {
+            return MarkPlacement(timelineTime: timelineTime, framesMoved: 0, landedOnKeyframe: false)
+        }
+        let direction: SnapDirection = edge == .markIn ? .backward : .forward
+        return timeline.snapMark(at: timelineTime, direction: direction, asset: asset, fps: fps)
     }
 
     private static let openTypes: [UTType] = [
@@ -163,6 +544,50 @@ private final class MainBox: @unchecked Sendable {
 
     func present(_ frame: FrameBuffer) {
         Task { @MainActor in self.model?.present(frame) }
+    }
+
+    func deliverProbe(_ asset: MediaAsset) {
+        Task { @MainActor in self.model?.adoptProbe(asset) }
+    }
+}
+
+private final class ProbeGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var task: Task<Void, Never>?
+
+    func replace(_ task: Task<Void, Never>) {
+        lock.lock()
+        let previous = self.task
+        self.task = task
+        lock.unlock()
+        previous?.cancel()
+    }
+
+    func cancel() {
+        lock.lock()
+        let previous = task
+        task = nil
+        lock.unlock()
+        previous?.cancel()
+    }
+}
+
+private enum FileProbe {
+    static func asset(path: String, resources: URL?) async -> MediaAsset? {
+        let tools = ToolLocator.locate(resourceDirectory: resources, exists: executable)
+        guard let tools else { return nil }
+        if Task.isCancelled { return nil }
+        do {
+            let probed = try await FFprobeService(executable: tools.ffprobe).probe(path: path)
+            if Task.isCancelled { return nil }
+            return probed
+        } catch {
+            return nil
+        }
+    }
+
+    private static func executable(_ path: String) -> Bool {
+        FileManager.default.isExecutableFile(atPath: path)
     }
 }
 #endif

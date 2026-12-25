@@ -49,6 +49,10 @@ Keyframe-aware timeline with In/Out handles.
 - Use `MediaAsset.snap`. Do not use nearest-keyframe
 - Delete calls `ProjectTimeline.remove(from:to:)`
 - Preview skips deleted segments via `point(at:)`
+- `ProjectTimeline.snapMark` is the mark. It calls `MediaAsset.snap`, then walks further in that direction if the keyframe sits in a removed span. No keyframe in that direction leaves the mark.
+- `PlayerModel.time` is timeline time. `ProjectTimeline.follow` turns an mpv source time into `.inside`, `.jump`, or `.ended`. A jump seeks with `TransportCommand.reposition` so the shuttle does not pause. `.ended` pauses.
+- Probe with `ToolLocator` and `FFprobeService.probe` off the main actor. A failed probe leaves playback up and uses mpv's duration. An empty keyframe index is a plain scrubber.
+- When mpv's frame rate is outside 1…120, use the probed video frame rate if that one is inside the range.
 
 ## Phase 5 — Export & Batch
 ### Goal

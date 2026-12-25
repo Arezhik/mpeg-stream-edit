@@ -1,9 +1,9 @@
 # Handoff
 
-Read this, `AGENTS.md`, and `docs/DESIGN-CONTRACTS.md` before editing. Do not rebuild Phases 1–3.
+Read this, `AGENTS.md`, and `docs/DESIGN-CONTRACTS.md` before editing. Do not rebuild Phases 1–4.
 
 Repo: https://github.com/Arezhik/mpeg-stream-edit
-HEAD when this was written: `98eccd0` on `main`.
+Phase 4 is in the commit that updated this file. The tree before that was `98eccd0`.
 
 ## Product
 
@@ -41,8 +41,20 @@ Phase 3, player, is in `Sources/PlayerBridge/`. It was reviewed after Phases 1 a
 - JKL shuttle at 1, 2, 4, 8. Opposite direction restarts at 1x. K and Space pause. Arrows step or jump. F toggles fullscreen. Click the picture to seek. Drop a file to open.
 - Damage banner: "Broken timestamps. Playback continues." A file that never produces a frame is unsupported.
 - Window is 960×640, minimum 720×480. Transport bar is 44 pt. Black viewport.
-- `PlayerModel` is `@MainActor` and `@Observable`. Its `time` and `seek(fraction:)` are mpv source time, not timeline time.
-- Keys are swallowed in `PlayerScreen.swift` by `KeyTarget`. J, K, L, Space, arrows, Home, End, and F are taken. I, O, and Delete are free.
+- `PlayerModel` is `@MainActor` and `@Observable`.
+- Keys are swallowed in `PlayerScreen.swift` by `KeyTarget`. J, K, L, Space, arrows, Home, End, and F are transport. I, O, and Delete are the marks.
+
+Phase 4, timeline and marks. `Sources/MediaCore/TimelineFollow.swift` and `Sources/PlayerBridge/TimelineScrubber.swift`.
+
+- The scrubber is between the picture and the 44 pt transport bar. Keyframe ticks come from `ProjectTimeline.keyframeTimes`. An empty index is a plain scrubber with no ticks.
+- In and Out drag live and snap on release only, through `ProjectTimeline.snapMark` (`MediaAsset.snap`, In `.backward`, Out `.forward`). A keyframe inside a removed span is skipped. No keyframe in that direction leaves the mark. The note is `MarkNote` ("In moved back N frames") and only shows when the mark moved.
+- I sets In, O sets Out, Delete removes that timeline range with `ProjectTimeline.remove(from:to:)` and parks the playhead with `playhead(afterRemovingFrom:to:was:)`. The selection stays drawn until the cut.
+- `PlayerModel.time` is timeline time. `seek(fraction:)` and the scrubber seek in timeline time, then `point(at:)` and mpv get `sourceTime`. `ProjectTimeline.follow` maps the mpv clock back. Crossing a removed span uses `TransportCommand.reposition`, which does not pause. The shuttle pauses only when nothing kept is left in that direction.
+- If the next span's `sourceURL` changes, the player loads that file and seeks after `fileLoaded`.
+- On open, `ToolLocator` and `FFprobeService.probe` run off the main actor via `ProbeGate` and `MainBox.deliverProbe`. A failed probe or missing ffmpeg leaves the phase alone and uses mpv's duration. A probed duration replaces the mpv duration until the user cuts. After a cut, later duration reports do not rebuild the timeline.
+- When mpv's frame rate is outside 1…120, the probed video frame rate is used if it is inside that range.
+- `PlayerBridge` depends on `CMPV`, `MediaCore`, and `ProcessRunner`. `App/project.yml` links all three products. MediaCore and ProcessRunner still do not import AppKit, SwiftUI, or libmpv.
+- Scrub seeks are coalesced to about 20 Hz so a drag does not queue an exact seek per mouse move. `finishScrub` seeks to the release point.
 
 ## Do not redo
 
@@ -51,25 +63,20 @@ Phase 3, player, is in `Sources/PlayerBridge/`. It was reviewed after Phases 1 a
 - Do not call `/usr/bin/ffmpeg` or pass the command through `/bin/sh`.
 - Do not treat a finished progress stream as success. Check the exit status.
 - Do not replace the player with AVPlayer.
+- Do not put `PlayerModel.time` back on the mpv source clock. Removed spans are not part of the timeline.
+- Do not pause the shuttle when skipping a cut. `reposition` exists so play continues. A user seek still uses `seek`, which pauses.
+- Do not fail playback because the probe failed or the keyframe index is empty.
 
-## Next work: Phase 4, timeline and marks
+## Next work: Phase 5, export and batch
 
-This is the feature that removes a section. Phase 5 (export sheet and batch) comes after marks exist. Export without marks only saves the whole file.
-
-Build:
-
-- A scrubber between the picture and the 44 pt transport bar. Keyframe ticks from `MediaAsset.keyframes`. An empty index still shows a plain scrubber.
-- Draggable In and Out handles. Snap on release only: In uses `.backward`, Out uses `.forward`. Show how many frames the mark moved when it moved.
-- The selected span stays visible. I sets In, O sets Out, Delete removes that timeline range via `ProjectTimeline.remove(from:to:)`.
-- On open, resolve tools with `ToolLocator` and probe off the main actor. Store the asset and a `ProjectTimeline.whole(url:duration:)`. If the probe fails, leave the player up and use mpv's duration. Prefer the probed frame rate when mpv reports a rate outside 1…120.
-- Playback and the timecode must use timeline time. Convert with `point(at:)`, then seek mpv to `sourceTime`. When the playhead crosses a removed span, jump to the next kept source time. If `sourceURL` changes, load that file.
-- `PlayerBridge` currently depends only on `CMPV`. `App/project.yml` only links the `PlayerBridge` product. Add `MediaCore` and `ProcessRunner` where the timeline needs them. Keep `MediaCore` and `ProcessRunner` free of AppKit, SwiftUI, and libmpv.
-
-## After that: Phase 5, export and batch
+Marks exist, so a cut can leave more than one span. Export without marks saves whatever the timeline still keeps, which is the whole file until Delete is used.
 
 - Save sheet: Lossless Trim, Join, Demux, VideoToolbox. Default is stream copy. Show `ExportPlan.warning` before a copy into `.mp4`, `.m4v`, or `.mov`.
-- Run `ExportSession`. Block a destination that would throw `ExportError.overwritesSource`. Progress UI at 10 Hz or slower. Cancel stops the session.
+- Run `ExportSession` from `FFmpegRunner.start(plan:totalDuration:)`. Block a destination that would throw `ExportError.overwritesSource`. Progress UI at 10 Hz or slower. Cancel stops the session.
+- Pass `timeline.duration` as the total. A cut that needs more than one ffmpeg step needs `scratchDirectory`.
 - Then a folder drop queue, one or two copy jobs at a time.
+
+`PlayerModel` does not start an export yet. Keep the sheet off the player engine: build the plan from the `ProjectTimeline` the player already holds, and run it on `FFmpegRunner`.
 
 ## Rules that still bind
 

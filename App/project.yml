@@ -16,6 +16,10 @@ targets:
     dependencies:
       - package: StreamclipModern
         product: PlayerBridge
+      - package: StreamclipModern
+        product: MediaCore
+      - package: StreamclipModern
+        product: ProcessRunner
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.arezhik.MPEGStreamEdit
