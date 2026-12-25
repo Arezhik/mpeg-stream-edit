@@ -20,7 +20,7 @@ public struct EngineSnapshot: Sendable {
     public var failedMessage: String?
 }
 
-/// One libmpv core. Client calls stay on `queue`. Frames are BGRA-sized `bgr0`.
+/// One libmpv core. Client calls stay on `queue`. Frames are `bgr0` (BGRA layout, alpha ignored).
 public final class MPVEngine: @unchecked Sendable {
     public var onSnapshot: (@Sendable (EngineSnapshot) -> Void)?
     public var onFrame: (@Sendable (FrameBuffer) -> Void)?
@@ -28,8 +28,8 @@ public final class MPVEngine: @unchecked Sendable {
     private let queue = DispatchQueue(label: "mpeg-stream-edit.mpv")
     private let flag = NSLock()
     private var running = false
-    private var ctx: OpaquePointer?
-    private var render: OpaquePointer?
+    private var ctx: UnsafeMutableRawPointer?
+    private var render: UnsafeMutableRawPointer?
     private var pixels: UnsafeMutableRawPointer?
     private var pixelBytes = 0
     private var renderWidth = 0
@@ -54,23 +54,23 @@ public final class MPVEngine: @unchecked Sendable {
         flag.lock()
         running = false
         flag.unlock()
-        queue.sync { [self] in
-            tearDownLocked()
+        queue.sync {
+            self.tearDownLocked()
         }
     }
 
     public func load(path: String) {
-        queue.async { [self] in
-            guard let ctx else { return }
-            sawFrame = false
-            fileOpen = true
+        queue.async {
+            guard let ctx = self.ctx else { return }
+            self.sawFrame = false
+            self.fileOpen = true
             _ = mpv_shim_command(ctx, "loadfile", path, "replace", nil)
         }
     }
 
     public func perform(_ command: TransportCommand) {
-        queue.async { [self] in
-            guard let ctx else { return }
+        queue.async {
+            guard let ctx = self.ctx else { return }
             switch command {
             case .pause:
                 _ = mpv_shim_set_flag(ctx, "pause", 1)
@@ -85,8 +85,7 @@ public final class MPVEngine: @unchecked Sendable {
             case .frameStep(let frames):
                 _ = mpv_shim_set_flag(ctx, "pause", 1)
                 let name = frames >= 0 ? "frame-step" : "frame-back-step"
-                let count = max(1, abs(frames))
-                for _ in 0..<count {
+                for _ in 0..<max(1, abs(frames)) {
                     _ = mpv_shim_command(ctx, name, nil, nil, nil)
                 }
             }
@@ -95,14 +94,14 @@ public final class MPVEngine: @unchecked Sendable {
 
     public func setVolume(_ unit: Double) {
         let value = min(100, max(0, unit * 100))
-        queue.async { [self] in
-            guard let ctx else { return }
+        queue.async {
+            guard let ctx = self.ctx else { return }
             _ = mpv_shim_set_double(ctx, "volume", value)
         }
     }
 
     fileprivate func requestFrame() {
-        queue.async { [self] in drawIfNeeded() }
+        queue.async { self.drawIfNeeded() }
     }
 
     private func stillRunning() -> Bool {
@@ -113,8 +112,7 @@ public final class MPVEngine: @unchecked Sendable {
 
     private func boot() {
         guard stillRunning() else { return }
-        let path = MPVLibrary.path()
-        if mpv_shim_open(path) != 0 {
+        if mpv_shim_open(MPVLibrary.path()) != 0 {
             emit(EngineSnapshot(failedMessage: String(cString: mpv_shim_open_error())))
             return
         }
@@ -122,7 +120,7 @@ public final class MPVEngine: @unchecked Sendable {
             emit(EngineSnapshot(failedMessage: "mpv_create failed"))
             return
         }
-        self.ctx = OpaquePointer(ctx)
+        self.ctx = ctx
         let options = [
             "vo": "libmpv",
             "hwdec": "auto-copy",
@@ -148,7 +146,7 @@ public final class MPVEngine: @unchecked Sendable {
             tearDownLocked()
             return
         }
-        self.render = OpaquePointer(render)
+        self.render = render
         let user = Unmanaged.passUnretained(wakeup).toOpaque()
         mpv_shim_render_set_wakeup(render, wakeupThunk, user)
         _ = mpv_shim_set_double(ctx, "volume", 100)
@@ -157,39 +155,46 @@ public final class MPVEngine: @unchecked Sendable {
 
     private func pump() {
         guard stillRunning(), let ctx else { return }
-        var event = mpv_shim_event()
-        _ = mpv_shim_poll(ctx, 0.02, &event)
-        var snap = mpv_shim_snapshot()
-        _ = mpv_shim_snapshot_get(ctx, &snap)
-        var published = EngineSnapshot(
-            time: snap.has_time != 0 ? snap.time_pos : 0,
-            duration: snap.has_duration != 0 ? snap.duration : 0,
-            fps: snap.has_fps != 0 ? snap.fps : 0,
-            displayWidth: snap.has_size != 0 ? Int(snap.dwidth) : 0,
-            displayHeight: snap.has_size != 0 ? Int(snap.dheight) : 0,
-            eof: snap.has_eof != 0 && snap.eof != 0
-        )
-        if event.event_id == 8 { published.fileLoaded = true }
-        if event.event_id == 7 && event.end_reason == 4 {
-            published.endError = true
+        let eventPtr = UnsafeMutablePointer<mpv_shim_event>.allocate(capacity: 1)
+        defer { eventPtr.deallocate() }
+        _ = mpv_shim_poll(ctx, 0.02, eventPtr)
+        let event = eventPtr.pointee
+
+        let snapPtr = UnsafeMutablePointer<mpv_shim_snapshot>.allocate(capacity: 1)
+        defer { snapPtr.deallocate() }
+        _ = mpv_shim_snapshot_get(ctx, snapPtr)
+        let snap = snapPtr.pointee
+
+        if fileOpen {
+            var published = EngineSnapshot(
+                time: snap.has_time != 0 ? snap.time_pos : 0,
+                duration: snap.has_duration != 0 ? snap.duration : 0,
+                fps: snap.has_fps != 0 ? snap.fps : 0,
+                displayWidth: snap.has_size != 0 ? Int(snap.dwidth) : 0,
+                displayHeight: snap.has_size != 0 ? Int(snap.dheight) : 0,
+                eof: snap.has_eof != 0 && snap.eof != 0
+            )
+            if event.event_id == 8 { published.fileLoaded = true }
+            if event.event_id == 7 && event.end_reason == 4 { published.endError = true }
+            emit(published)
         }
-        if fileOpen { emit(published) }
-        if snap.has_size != 0 && snap.dwidth > 0 && snap.dheight > 0 {
+        if snap.has_size != 0 && snap.dwidth > 1 && snap.dheight > 1 {
             renderWidth = Int(snap.dwidth)
             renderHeight = Int(snap.dheight)
         }
         drawIfNeeded()
+        guard stillRunning() else { return }
         queue.async { [weak self] in self?.pump() }
     }
 
     private func drawIfNeeded() {
         guard let render, renderWidth > 1, renderHeight > 1 else { return }
         let flags = mpv_shim_render_update(render)
-        if flags & 1 == 0 && sawFrame { return }
+        if (flags & 1) == 0 && sawFrame { return }
         let stride = renderWidth * 4
         let bytes = stride * renderHeight
         if bytes != pixelBytes {
-            pixels.map { free($0) }
+            if let pixels { free(pixels) }
             pixels = malloc(bytes)
             pixelBytes = bytes
         }
@@ -200,8 +205,7 @@ public final class MPVEngine: @unchecked Sendable {
         mpv_shim_render_report_swap(render)
         sawFrame = true
         let data = Data(bytes: pixels, count: bytes)
-        let frame = FrameBuffer(pixels: data, width: renderWidth, height: renderHeight, stride: stride)
-        onFrame?(frame)
+        onFrame?(FrameBuffer(pixels: data, width: renderWidth, height: renderHeight, stride: stride))
     }
 
     private func emit(_ snapshot: EngineSnapshot) {
@@ -237,19 +241,17 @@ private func wakeupThunk(_ user: UnsafeMutableRawPointer?) {
 
 enum MPVLibrary {
     static func path() -> String {
-        let candidates = bundleCandidates() + [
+        let bundled = Bundle.main.resourceURL.map {
+            [
+                $0.appendingPathComponent("libmpv.2.dylib").path,
+                $0.appendingPathComponent("bin/libmpv.2.dylib").path,
+            ]
+        } ?? []
+        let candidates = bundled + [
             "/opt/homebrew/lib/libmpv.2.dylib",
             "/usr/local/lib/libmpv.2.dylib",
             "libmpv.2.dylib",
         ]
         return candidates.first { $0 == "libmpv.2.dylib" || FileManager.default.fileExists(atPath: $0) } ?? "libmpv.2.dylib"
-    }
-
-    private static func bundleCandidates() -> [String] {
-        guard let resource = Bundle.main.resourceURL else { return [] }
-        return [
-            resource.appendingPathComponent("libmpv.2.dylib").path,
-            resource.appendingPathComponent("bin/libmpv.2.dylib").path,
-        ]
     }
 }
