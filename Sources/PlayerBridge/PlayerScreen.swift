@@ -131,6 +131,7 @@ public struct PlayerScreen: View {
             .padding(.horizontal, 12)
             .frame(maxWidth: .infinity, minHeight: 24, maxHeight: 24)
             .help(model.openedFileName ?? "")
+            .accessibilityElement(children: .ignore)
             .accessibilityLabel("File")
             .accessibilityValue(model.openedFileName ?? "")
             .accessibilityIdentifier("mpegStreamEdit.fileName")
