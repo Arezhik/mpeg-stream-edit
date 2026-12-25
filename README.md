@@ -10,15 +10,22 @@ Existing MPEG-2 tools only convert formats. This one edits the stream in place, 
 
 ## Tech
 - Swift 6, SwiftUI + AppKit
-- libmpv for playback (VideoToolbox decode of legacy MPEG-2)
+- libmpv for playback (VideoToolbox decode, drawn into a Metal layer)
 - Bundled arm64 ffmpeg/ffprobe
 - Direct distribution (not Mac App Store)
 
 ## Status
-Milestone 1 scaffolding in place. See `AGENTS.md` and `SPEC.md`.
+Phase 3 player is in the tree: JKL shuttle, frame step, click-to-seek, and a Metal viewport. Timeline marks, export, and the batch queue are not built yet.
 
-## Build
+## Run on a Mac
+Install libmpv (`brew install mpv`) so `libmpv.2.dylib` is on the machine, then generate the Xcode project from `App/`:
+
+```bash
+cd App && xcodegen generate && open MPEGStreamEdit.xcodeproj
+```
+
+Core tests do not need the app window:
+
 ```bash
 swift test
-swift build
 ```
