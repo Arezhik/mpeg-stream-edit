@@ -75,9 +75,13 @@ static int need(void *sym, const char *name) {
 int mpv_shim_open(const char *path) {
     if (lib) return 0;
     open_error[0] = 0;
-    lib = dlopen(path ? path : "libmpv.2.dylib", RTLD_NOW);
+    /* Swift picks Contents/Frameworks first. An empty path still uses the
+       default install name so dlopen can search rpath and the system. */
+    const char *chosen = (path && path[0]) ? path : "libmpv.2.dylib";
+    lib = dlopen(chosen, RTLD_NOW);
     if (!lib) {
-        snprintf(open_error, sizeof open_error, "%s", dlerror() ? dlerror() : "dlopen failed");
+        const char *err = dlerror();
+        snprintf(open_error, sizeof open_error, "dlopen %s: %s", chosen, err ? err : "failed");
         return -1;
     }
 #define LOAD(field, name) \
