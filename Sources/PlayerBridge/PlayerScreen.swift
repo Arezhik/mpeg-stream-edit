@@ -14,8 +14,10 @@ public struct PlayerScreen: View {
 
     public var body: some View {
         VStack(spacing: 0) {
+            fileNameBar
             video
             TimelineScrubber(model: model)
+            editStrip
             transport
         }
         .background(Color(nsColor: .windowBackgroundColor))
@@ -120,6 +122,60 @@ public struct PlayerScreen: View {
         .padding(24)
     }
 
+    private var fileNameBar: some View {
+        Text(model.openedFileName ?? "")
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, minHeight: 24, maxHeight: 24)
+            .help(model.openedFileName ?? "")
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("File")
+            .accessibilityValue(model.openedFileName ?? "")
+            .accessibilityIdentifier("mpegStreamEdit.fileName")
+    }
+
+    private var editStrip: some View {
+        HStack(spacing: 6) {
+            HStack(spacing: 4) {
+                Button(action: { model.setInAtPlayhead() }) {
+                    Label("Mark In", systemImage: "arrow.right.to.line")
+                        .frame(height: 26)
+                }
+                .buttonStyle(.borderless)
+                .disabled(!model.canMark)
+                .help(EditControlsState.markInHelp(canMark: model.canMark))
+                .accessibilityLabel("Mark In")
+                .accessibilityIdentifier("mpegStreamEdit.editStrip.markIn")
+                Button(action: { model.setOutAtPlayhead() }) {
+                    Label("Mark Out", systemImage: "arrow.left.to.line")
+                        .frame(height: 26)
+                }
+                .buttonStyle(.borderless)
+                .disabled(!model.canMark)
+                .help(EditControlsState.markOutHelp(canMark: model.canMark))
+                .accessibilityLabel("Mark Out")
+                .accessibilityIdentifier("mpegStreamEdit.editStrip.markOut")
+            }
+            Divider()
+                .frame(height: 16)
+            Button(action: { model.deleteSelection() }) {
+                Label("Cut", systemImage: "scissors")
+                    .frame(height: 26)
+            }
+            .buttonStyle(.borderless)
+            .disabled(!model.canCut)
+            .help(EditControlsState.cutHelp(canMark: model.canMark, canCut: model.canCut))
+            .accessibilityLabel("Cut")
+            .accessibilityIdentifier("mpegStreamEdit.editStrip.cut")
+        }
+        .frame(maxWidth: .infinity, minHeight: 36, maxHeight: 36)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .overlay(alignment: .top) { Divider() }
+    }
+
     private var transport: some View {
         HStack(spacing: 8) {
             keyButton("backward.end.fill", "Go to Start", .jumpStart)
@@ -152,7 +208,6 @@ public struct PlayerScreen: View {
         .padding(.horizontal, 12)
         .frame(height: 44)
         .background(Color(nsColor: .windowBackgroundColor))
-        .overlay(alignment: .top) { Divider() }
     }
 
     private func showExport() {
