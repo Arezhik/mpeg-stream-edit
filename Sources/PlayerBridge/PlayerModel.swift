@@ -100,6 +100,23 @@ public final class PlayerModel {
         ShuttleBadge.string(rate: shuttleRate)
     }
 
+    public var openedFileName: String? {
+        openedURL?.lastPathComponent
+    }
+
+    public var canMark: Bool {
+        EditControlsState.canMark(isReady: phase == .ready, duration: duration)
+    }
+
+    public var canCut: Bool {
+        EditControlsState.canCut(
+            isReady: phase == .ready,
+            duration: duration,
+            inMark: inMark,
+            outMark: outMark
+        )
+    }
+
     public func open(url: URL) {
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), !isDirectory.boolValue else {

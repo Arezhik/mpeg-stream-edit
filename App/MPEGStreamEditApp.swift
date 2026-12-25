@@ -25,6 +25,18 @@ struct MPEGStreamEditApp: App {
                 Button("Batch Queue") { openWindow(id: "batch") }
                     .keyboardShortcut("b", modifiers: [.command, .shift])
             }
+            CommandGroup(after: .pasteboard) {
+                Divider()
+                Button("Mark In") { model.setInAtPlayhead() }
+                    .disabled(!model.canMark)
+                    .accessibilityIdentifier("mpegStreamEdit.menu.markIn")
+                Button("Mark Out") { model.setOutAtPlayhead() }
+                    .disabled(!model.canMark)
+                    .accessibilityIdentifier("mpegStreamEdit.menu.markOut")
+                Button("Cut") { model.deleteSelection() }
+                    .disabled(!model.canCut)
+                    .accessibilityIdentifier("mpegStreamEdit.menu.cut")
+            }
         }
 
         Window("Batch", id: "batch") {

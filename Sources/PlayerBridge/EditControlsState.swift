@@ -1,0 +1,39 @@
+import Foundation
+
+public struct EditControlsState: Equatable, Sendable {
+    public static func canMark(isReady: Bool, duration: TimeInterval) -> Bool {
+        isReady && duration > 0
+    }
+
+    public static func canCut(
+        isReady: Bool,
+        duration: TimeInterval,
+        inMark: TimeInterval?,
+        outMark: TimeInterval?
+    ) -> Bool {
+        guard canMark(isReady: isReady, duration: duration),
+              let inMark,
+              let outMark else {
+            return false
+        }
+        return inMark < outMark
+    }
+
+    public static func markInHelp(canMark: Bool) -> String {
+        canMark ? "Mark In (I)" : "No file open"
+    }
+
+    public static func markOutHelp(canMark: Bool) -> String {
+        canMark ? "Mark Out (O)" : "No file open"
+    }
+
+    public static func cutHelp(canMark: Bool, canCut: Bool) -> String {
+        if canCut {
+            return "Cut (⌫)"
+        }
+        if !canMark {
+            return "No file open"
+        }
+        return "Set In and Out to cut"
+    }
+}

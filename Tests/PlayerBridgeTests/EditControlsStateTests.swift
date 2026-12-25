@@ -1,0 +1,31 @@
+import XCTest
+@testable import PlayerBridge
+
+final class EditControlsStateTests: XCTestCase {
+    func testCanMarkRequiresReadyAndPositiveDuration() {
+        XCTAssertFalse(EditControlsState.canMark(isReady: false, duration: 10))
+        XCTAssertFalse(EditControlsState.canMark(isReady: true, duration: 0))
+        XCTAssertTrue(EditControlsState.canMark(isReady: true, duration: 12.5))
+    }
+
+    func testCanCutRequiresReadyFileAndOrderedMarks() {
+        XCTAssertFalse(EditControlsState.canCut(isReady: false, duration: 0, inMark: nil, outMark: nil))
+        XCTAssertFalse(EditControlsState.canCut(isReady: true, duration: 10, inMark: nil, outMark: nil))
+        XCTAssertFalse(EditControlsState.canCut(isReady: true, duration: 10, inMark: 1, outMark: nil))
+        XCTAssertFalse(EditControlsState.canCut(isReady: true, duration: 10, inMark: nil, outMark: 4))
+        XCTAssertFalse(EditControlsState.canCut(isReady: true, duration: 10, inMark: 2, outMark: 2))
+        XCTAssertFalse(EditControlsState.canCut(isReady: true, duration: 10, inMark: 5, outMark: 2))
+        XCTAssertTrue(EditControlsState.canCut(isReady: true, duration: 10, inMark: 1, outMark: 4))
+        XCTAssertFalse(EditControlsState.canCut(isReady: false, duration: 10, inMark: 1, outMark: 4))
+    }
+
+    func testTooltips() {
+        XCTAssertEqual(EditControlsState.markInHelp(canMark: true), "Mark In (I)")
+        XCTAssertEqual(EditControlsState.markInHelp(canMark: false), "No file open")
+        XCTAssertEqual(EditControlsState.markOutHelp(canMark: true), "Mark Out (O)")
+        XCTAssertEqual(EditControlsState.markOutHelp(canMark: false), "No file open")
+        XCTAssertEqual(EditControlsState.cutHelp(canMark: true, canCut: true), "Cut (⌫)")
+        XCTAssertEqual(EditControlsState.cutHelp(canMark: false, canCut: false), "No file open")
+        XCTAssertEqual(EditControlsState.cutHelp(canMark: true, canCut: false), "Set In and Out to cut")
+    }
+}
