@@ -15,7 +15,7 @@ Existing MPEG-2 tools only convert formats. This one edits the stream in place, 
 - Direct distribution (not Mac App Store)
 
 ## Status
-Phase 3 player is in the tree: JKL shuttle, frame step, click-to-seek, and a Metal viewport. Timeline marks, export, and the batch queue are not built yet.
+The edit model plans every kept segment, keeps audio, and snaps In backward and Out forward. The player is in the tree: JKL shuttle, frame step, click-to-seek, and a Metal viewport. The timeline UI, export sheet, and batch queue are not built yet.
 
 ## Run on a Mac
 Install libmpv (`brew install mpv`) so `libmpv.2.dylib` is on the machine, then generate the Xcode project from `App/`:

@@ -13,6 +13,34 @@ public struct MediaStream: Equatable, Sendable, Identifiable {
     public let language: String?
     public let channels: Int?
     public let sampleRate: Int?
+
+    public init(
+        id: Int,
+        index: Int,
+        codecType: String,
+        codecName: String?,
+        width: Int?,
+        height: Int?,
+        frameRate: Double?,
+        duration: TimeInterval?,
+        bitrate: Int64?,
+        language: String?,
+        channels: Int?,
+        sampleRate: Int?
+    ) {
+        self.id = id
+        self.index = index
+        self.codecType = codecType
+        self.codecName = codecName
+        self.width = width
+        self.height = height
+        self.frameRate = frameRate
+        self.duration = duration
+        self.bitrate = bitrate
+        self.language = language
+        self.channels = channels
+        self.sampleRate = sampleRate
+    }
 }
 
 public struct MediaAsset: Equatable, Sendable {
@@ -21,12 +49,66 @@ public struct MediaAsset: Equatable, Sendable {
     public let duration: TimeInterval?
     public let bitrate: Int64?
     public let streams: [MediaStream]
+    /// Sorted, unique packet times for the video stream. Empty when the file has no index.
     public let keyframes: [TimeInterval]
-    
-    public func nearestKeyframe(to time: TimeInterval) -> TimeInterval {
-        guard !keyframes.isEmpty else { return time }
+
+    public init(
+        url: URL,
+        formatName: String?,
+        duration: TimeInterval?,
+        bitrate: Int64?,
+        streams: [MediaStream],
+        keyframes: [TimeInterval]
+    ) {
+        self.url = url
+        self.formatName = formatName
+        self.duration = duration
+        self.bitrate = bitrate
+        self.streams = streams
+        var seen = Set<TimeInterval>()
+        self.keyframes = keyframes.filter { seen.insert($0).inserted }.sorted()
+    }
+
+    /// In marks use `.backward` so the keep never starts later than the user asked.
+    /// Out marks use `.forward` so the keep never ends earlier.
+    public func snap(_ time: TimeInterval, direction: SnapDirection, fps: Double) -> SnapResult {
+        var sample = time
+        if sample < 0 { sample = 0 }
+        if let duration, sample > duration { sample = duration }
+        let rate = fps > 1 ? fps : 30
+
+        let index: Int?
+        switch direction {
+        case .backward:
+            index = lastKeyframe(atOrBefore: sample)
+        case .forward:
+            index = firstKeyframe(atOrAfter: sample)
+        }
+        guard let index else {
+            return SnapResult(time: sample, frames: 0, direction: direction, landedOnKeyframe: false)
+        }
+        let snapped = keyframes[index]
+        let frames = Int((abs(snapped - sample) * rate).rounded())
+        return SnapResult(time: snapped, frames: frames, direction: direction, landedOnKeyframe: true)
+    }
+
+    private func lastKeyframe(atOrBefore time: TimeInterval) -> Int? {
         var low = 0
-        var high = keyframes.count - 1
+        var high = keyframes.count
+        while low < high {
+            let mid = (low + high) / 2
+            if keyframes[mid] <= time {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        return low == 0 ? nil : low - 1
+    }
+
+    private func firstKeyframe(atOrAfter time: TimeInterval) -> Int? {
+        var low = 0
+        var high = keyframes.count
         while low < high {
             let mid = (low + high) / 2
             if keyframes[mid] < time {
@@ -35,52 +117,159 @@ public struct MediaAsset: Equatable, Sendable {
                 high = mid
             }
         }
-        if low > 0 && abs(keyframes[low - 1] - time) < abs(keyframes[low] - time) {
-            return keyframes[low - 1]
-        }
-        return keyframes[low]
+        return low == keyframes.count ? nil : low
     }
+}
+
+public enum SnapDirection: Equatable, Sendable {
+    case backward
+    case forward
+}
+
+public struct SnapResult: Equatable, Sendable {
+    public var time: TimeInterval
+    /// How far the mark moved, in frames at the given rate. Zero when it was already on a keyframe.
+    public var frames: Int
+    public var direction: SnapDirection
+    /// False when the index has no keyframe in that direction. `time` is then unchanged.
+    public var landedOnKeyframe: Bool
 }
 
 public struct EditSegment: Identifiable, Equatable, Sendable {
     public let id: UUID
     public var sourceURL: URL
+    /// Source time, inclusive.
     public var inPoint: TimeInterval
+    /// Source time, exclusive.
     public var outPoint: TimeInterval
-    
+
     public init(id: UUID = UUID(), sourceURL: URL, inPoint: TimeInterval, outPoint: TimeInterval) {
         self.id = id
         self.sourceURL = sourceURL
         self.inPoint = inPoint
         self.outPoint = outPoint
     }
+
+    public var duration: TimeInterval {
+        let span = outPoint - inPoint
+        return span > 0 ? span : 0
+    }
 }
 
+public struct TimelinePoint: Equatable, Sendable {
+    public var segmentID: UUID
+    public var sourceURL: URL
+    public var sourceTime: TimeInterval
+    public var timelineTime: TimeInterval
+}
+
+/// Kept spans in play order. Timeline time is the concatenation of those spans.
+/// Segment in/out points stay in source time, so a second file that starts at
+/// timeline 00:10:00 still has its own source times.
 public struct ProjectTimeline: Equatable, Sendable {
     public var segments: [EditSegment]
+    /// Empty means every video stream and every audio stream. Otherwise ffprobe stream indexes.
     public var selectedStreamIndices: Set<Int>
+    /// Broken DVD timestamps are the common case, so repair is on unless turned off.
     public var fixTimecodeBreaks: Bool
-    
-    public init(segments: [EditSegment] = [], selectedStreamIndices: Set<Int> = [], fixTimecodeBreaks: Bool = false) {
+
+    public init(
+        segments: [EditSegment] = [],
+        selectedStreamIndices: Set<Int> = [],
+        fixTimecodeBreaks: Bool = true
+    ) {
         self.segments = segments
         self.selectedStreamIndices = selectedStreamIndices
         self.fixTimecodeBreaks = fixTimecodeBreaks
     }
-    
-    public mutating func cut(range cutStart: TimeInterval, cutEnd: TimeInterval) {
-        var newSegments: [EditSegment] = []
-        for seg in segments {
-            if seg.outPoint <= cutStart || seg.inPoint >= cutEnd {
-                newSegments.append(seg)
-            } else {
-                if seg.inPoint < cutStart {
-                    newSegments.append(EditSegment(sourceURL: seg.sourceURL, inPoint: seg.inPoint, outPoint: cutStart))
+
+    public static func whole(url: URL, duration: TimeInterval) -> ProjectTimeline {
+        ProjectTimeline(segments: [EditSegment(sourceURL: url, inPoint: 0, outPoint: duration)])
+    }
+
+    public var duration: TimeInterval {
+        segments.reduce(0) { $0 + $1.duration }
+    }
+
+    public func point(at timelineTime: TimeInterval) -> TimelinePoint? {
+        guard timelineTime >= 0 else { return nil }
+        var cursor = 0.0
+        for (offset, segment) in segments.enumerated() {
+            let end = cursor + segment.duration
+            let isLast = offset == segments.count - 1
+            if timelineTime < end || (isLast && timelineTime <= end + sliver) {
+                if timelineTime > end + sliver { return nil }
+                let local = min(max(timelineTime, cursor), end) - cursor
+                return TimelinePoint(
+                    segmentID: segment.id,
+                    sourceURL: segment.sourceURL,
+                    sourceTime: segment.inPoint + local,
+                    timelineTime: min(timelineTime, end)
+                )
+            }
+            cursor = end
+        }
+        return nil
+    }
+
+    /// Removes a timeline range and closes the gap. Source times on other files stay put.
+    public mutating func remove(from timelineStart: TimeInterval, to timelineEnd: TimeInterval) {
+        guard let range = clamped(timelineStart, timelineEnd) else { return }
+        segments = pieces(from: range.0, to: range.1, keepingOverlap: false)
+    }
+
+    /// Keeps only a timeline range. A zero-length range does not wipe the movie.
+    public mutating func keep(from timelineStart: TimeInterval, to timelineEnd: TimeInterval) {
+        guard let range = clamped(timelineStart, timelineEnd) else { return }
+        segments = pieces(from: range.0, to: range.1, keepingOverlap: true)
+    }
+
+    private func clamped(_ start: TimeInterval, _ end: TimeInterval) -> (TimeInterval, TimeInterval)? {
+        var lower = min(start, end)
+        var upper = max(start, end)
+        if lower < 0 { lower = 0 }
+        let total = duration
+        if upper > total { upper = total }
+        if upper - lower <= sliver { return nil }
+        return (lower, upper)
+    }
+
+    private func pieces(from rangeStart: TimeInterval, to rangeEnd: TimeInterval, keepingOverlap: Bool) -> [EditSegment] {
+        var kept: [EditSegment] = []
+        var cursor = 0.0
+        for segment in segments {
+            let segStart = cursor
+            let segEnd = cursor + segment.duration
+            cursor = segEnd
+            let overlapStart = max(rangeStart, segStart)
+            let overlapEnd = min(rangeEnd, segEnd)
+            let overlaps = overlapEnd - overlapStart > sliver
+
+            func source(_ timeline: TimeInterval) -> TimeInterval {
+                segment.inPoint + (timeline - segStart)
+            }
+
+            if !overlaps {
+                if !keepingOverlap { kept.append(segment) }
+                continue
+            }
+            if keepingOverlap {
+                let start = source(overlapStart)
+                let end = source(overlapEnd)
+                if end - start > sliver {
+                    kept.append(EditSegment(sourceURL: segment.sourceURL, inPoint: start, outPoint: end))
                 }
-                if seg.outPoint > cutEnd {
-                    newSegments.append(EditSegment(sourceURL: seg.sourceURL, inPoint: cutEnd, outPoint: seg.outPoint))
-                }
+                continue
+            }
+            if overlapStart - segStart > sliver {
+                kept.append(EditSegment(sourceURL: segment.sourceURL, inPoint: segment.inPoint, outPoint: source(overlapStart)))
+            }
+            if segEnd - overlapEnd > sliver {
+                kept.append(EditSegment(sourceURL: segment.sourceURL, inPoint: source(overlapEnd), outPoint: segment.outPoint))
             }
         }
-        segments = newSegments
+        return kept
     }
 }
+
+private let sliver = 0.000_5
