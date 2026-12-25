@@ -31,7 +31,7 @@ public final class PlayerModel {
 
     private var clock = PlaybackClock()
     private var sawFrame = false
-    private let engine: MPVEngine
+    nonisolated private let engine: MPVEngine
     private let box = MainBox()
 
     public init() {
