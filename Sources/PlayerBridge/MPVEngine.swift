@@ -22,6 +22,7 @@ public struct EngineSnapshot: Sendable {
     public var fileLoaded = false
     public var endError = false
     public var eof = false
+    public var audioPlayable = false
     public var failedMessage: String?
 }
 
@@ -41,6 +42,7 @@ public final class MPVEngine: @unchecked Sendable {
     private var renderHeight = 0
     private var sawFrame = false
     private var fileOpen = false
+    private var loadQueue = EngineLoadQueue()
     private let wakeup: Wakeup
 
     public init() {
@@ -66,10 +68,14 @@ public final class MPVEngine: @unchecked Sendable {
 
     public func load(path: String) {
         queue.async {
-            guard let ctx = self.ctx else { return }
-            self.sawFrame = false
-            self.fileOpen = true
-            _ = mpv_shim_command(ctx, "loadfile", path, "replace", nil)
+            switch self.loadQueue.requestLoad(path) {
+            case .queued:
+                return
+            case .loadNow(let path):
+                self.performLoad(path)
+            case .fail(let message):
+                self.emit(EngineSnapshot(failedMessage: message))
+            }
         }
     }
 
@@ -120,11 +126,11 @@ public final class MPVEngine: @unchecked Sendable {
     private func boot() {
         guard stillRunning() else { return }
         if mpv_shim_open(MPVLibrary.path()) != 0 {
-            emit(EngineSnapshot(failedMessage: String(cString: mpv_shim_open_error())))
+            failBoot(String(cString: mpv_shim_open_error()), destroy: false)
             return
         }
         guard let ctx = mpv_shim_create() else {
-            emit(EngineSnapshot(failedMessage: "mpv_create failed"))
+            failBoot("mpv_create failed", destroy: false)
             return
         }
         self.ctx = ctx
@@ -144,20 +150,34 @@ public final class MPVEngine: @unchecked Sendable {
             _ = mpv_shim_set_option_string(ctx, key, value)
         }
         if mpv_shim_initialize(ctx) < 0 {
-            emit(EngineSnapshot(failedMessage: "mpv_initialize failed"))
-            tearDownLocked()
+            failBoot("mpv_initialize failed", destroy: true)
             return
         }
         guard let render = mpv_shim_render_create(ctx) else {
-            emit(EngineSnapshot(failedMessage: "Could not start the software renderer"))
-            tearDownLocked()
+            failBoot("Could not start the software renderer", destroy: true)
             return
         }
         self.render = render
         let user = Unmanaged.passUnretained(wakeup).toOpaque()
         mpv_shim_render_set_wakeup(render, wakeupThunk, user)
         _ = mpv_shim_set_double(ctx, "volume", 100)
+        if let pending = loadQueue.bootSucceeded() {
+            performLoad(pending)
+        }
         pump()
+    }
+
+    private func failBoot(_ message: String, destroy: Bool) {
+        loadQueue.bootFailed(message)
+        emit(EngineSnapshot(failedMessage: message))
+        if destroy { tearDownLocked() }
+    }
+
+    private func performLoad(_ path: String) {
+        guard let ctx else { return }
+        sawFrame = false
+        fileOpen = true
+        _ = mpv_shim_command(ctx, "loadfile", path, "replace", nil)
     }
 
     private func pump() {
@@ -183,6 +203,7 @@ public final class MPVEngine: @unchecked Sendable {
             )
             if event.event_id == 8 { published.fileLoaded = true }
             if event.event_id == 7 && event.end_reason == 4 { published.endError = true }
+            if snap.has_audio != 0 { published.audioPlayable = true }
             emit(published)
         }
         if snap.has_size != 0 && snap.dwidth > 1 && snap.dheight > 1 {

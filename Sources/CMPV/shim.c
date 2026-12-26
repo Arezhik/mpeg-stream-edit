@@ -40,7 +40,7 @@ enum {
 };
 
 static void *lib;
-static char open_error[256];
+static char open_error[1024];
 
 static void *(*p_create)(void);
 static int (*p_initialize)(void *);
@@ -162,6 +162,7 @@ int mpv_shim_snapshot_get(void *ctx, mpv_shim_snapshot *out) {
     out->has_eof = get_flag(ctx, "eof-reached", &out->eof) == 0;
     out->has_size = get_int(ctx, "dwidth", &out->dwidth) == 0
         && get_int(ctx, "dheight", &out->dheight) == 0;
+    out->has_audio = get_double(ctx, "audio-pts", &out->audio_pts) == 0;
     return 0;
 }
 

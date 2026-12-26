@@ -105,6 +105,8 @@ public struct PlayerScreen: View {
             message(model.statusDetail ?? "File not found", showOpen: true)
         case .unsupported:
             message(model.statusDetail ?? "This file can't be played", showOpen: true)
+        case .error:
+            message(model.statusDetail ?? "This file didn't start playing", showOpen: true)
         case .missingLibrary:
             message(model.statusDetail ?? "libmpv was not found. Install it with Homebrew, or bundle libmpv.2.dylib.", showOpen: false)
         }
