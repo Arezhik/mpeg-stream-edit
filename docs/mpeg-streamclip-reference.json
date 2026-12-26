@@ -1,0 +1,92 @@
+{
+  "source": {
+    "title": "MPEG Streamclip Guide",
+    "version": "1.2",
+    "publisher": "Squared 5 (Stefano Cinque)",
+    "archived_pdf": "http://drummerdonnie.com/Archive/MPEG_Streamclip/MPEG_Streamclip_1.2/MPEG%20Streamclip%20Guide.pdf",
+    "notes": "Extracted for reference only. Focuses on player navigation, In/Out marks, Cut/Trim, and GOP/keyframe behavior relevant to MPEG-2 transport stream editing. Does not include conversion/export, batch, or non-editing features."
+  },
+  "player_navigation": {
+    "arrow_keys": {
+      "left_right": "Step the playhead by one frame.",
+      "up_down": "Step to the previous or next keyframe (for MPEG files, the first I-frame of the GOP). Also used for volume and full-screen zoom in some contexts.",
+      "shift_arrow": "Extend the current selection.",
+      "alt_left_right": "Jump directly to the In or Out point."
+    },
+    "jkl": {
+      "description": "Variable-speed shuttle.",
+      "L": "Start or increase forward play (1x, 2x, 4x, 8x...).",
+      "J": "Start or increase backward play (-1x, -2x, -4x, -8x...).",
+      "K": "Stop playback.",
+      "alt_L": "Forward slow motion (halving speed).",
+      "alt_J": "Backward slow motion.",
+      "alt_K": "Repeated playback of the current selection (In to Out)."
+    },
+    "other_keys": {
+      "space": "Play / pause.",
+      "I": "Set In point at playhead.",
+      "O": "Set Out point at playhead.",
+      "X": "Cancel selection.",
+      "Home_End": "Jump ~1 minute (may snap to keyframe on some streams).",
+      "PageUp_PageDown": "Jump 10 seconds.",
+      "Go_to_Keyframe": "Edit menu command to nearest keyframe.",
+      "Go_to_Time": "Edit menu command; accepts timecode or start-end range."
+    }
+  },
+  "selection_and_marks": {
+    "definition": "Selection is the portion between the In point (included) and the Out point (not included).",
+    "how_to_set": [
+      "Press I at desired In, O at desired Out.",
+      "Drag playhead while holding Shift.",
+      "Move to one mark, hold Shift, move to the other.",
+      "Use Go to Time with a start-end range."
+    ],
+    "cancel": "X key or Edit > Cancel Selection.",
+    "visual": "Highlighted in the player."
+  },
+  "editing_mpeg_vs_quicktime": {
+    "mpeg": {
+      "accuracy": "Not frame-accurate. Operates at GOP / keyframe level (~0.5 s). Does not split GOPs.",
+      "best_accuracy": "When both In and Out are on keyframes (reached via Up/Down arrows or Go to Keyframe).",
+      "sync": "Audio/video sync is preserved (within < 0.5 frame after editing).",
+      "cut": "By default removes at least the selection (may remove more to the nearest GOP boundaries).",
+      "trim": "By default leaves at most the selection (may trim less).",
+      "copy": "Copies at least the selection."
+    },
+    "quicktime": {
+      "accuracy": "Frame-accurate cut, copy, trim, and paste."
+    }
+  },
+  "preserve_gops_preference": {
+    "name": "Preserve GOPs at In/Out",
+    "default": false,
+    "when_enabled": {
+      "cut": "Removes at most the selection (preserves GOPs at the edges).",
+      "trim": "Leaves at least the selection.",
+      "copy": "Still copies at least the selection."
+    },
+    "when_disabled": {
+      "cut": "Removes at least the selection (discards partial GOPs).",
+      "trim": "Leaves at most the selection."
+    },
+    "note": "Applies to Cut, Trim, and Convert/Export when In or Out is not on a keyframe."
+  },
+  "undo_and_revert": {
+    "Undo": "Single-level undo of the last Cut, Copy, Paste, or Trim.",
+    "Revert_Trimming": "Undoes all trimming operations (edits remain).",
+    "Revert_All_Changes": "Undoes all editing and trimming.",
+    "note": "There is no multi-level undo stack. Z is not documented as an undo key in the guide; X cancels selection."
+  },
+  "playhead_and_timeline": {
+    "movement": "Arrow keys (frame or keyframe), JKL shuttle, Home/End, Page Up/Down, Go to Time, Go to Keyframe, Go to In/Out, mouse scrub.",
+    "selection_extension": "Hold Shift while moving with arrows or navigation buttons.",
+    "jump_to_marks": "Alt + Left/Right jumps to In/Out."
+  },
+  "other_relevant_behaviors": {
+    "edit_list": "Shows the segments created by cuts; double-click selects a segment in the player.",
+    "fix_timecode_breaks": "Edit menu command to repair breaks (lists them; option to preserve frames).",
+    "multiple_cuts": "Multiple cuts can be made; cuts can be made inside previously cut regions.",
+    "save_as": "Saves the edited stream (with cuts applied) rather than a simple copy when edits exist.",
+    "source_file": "Editing does not modify the original source file until Save As."
+  }
+}
