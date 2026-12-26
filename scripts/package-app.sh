@@ -1,15 +1,32 @@
 #!/bin/bash
 # Build MPEGStreamEdit, bundle libmpv/ffmpeg/ffprobe, and zip the .app.
-# Usage: scripts/package-app.sh [--configuration Debug|Release] [--sign-identity <id>]
+# On a newer Mac than the deployment target, pass --deps-prefix with bottles
+# built for that target (arm64_sonoma for 14, arm64_sequoia for 15). Host
+# Homebrew on macOS 26 is minos 26 and must not be copied into the app.
+#
+# Usage:
+#   scripts/package-app.sh [--configuration Debug|Release]
+#                          [--sign-identity <id>]
+#                          [--min-macos 14.0]
+#                          [--deps-prefix <dir>]
 set -euo pipefail
 
 usage() {
-  echo "Usage: scripts/package-app.sh [--configuration Debug|Release] [--sign-identity <id>]" >&2
+  cat >&2 <<'EOF'
+Usage: scripts/package-app.sh [--configuration Debug|Release] [--sign-identity <id>] [--min-macos 14.0] [--deps-prefix <dir>]
+
+--min-macos     Highest macOS this zip may require. Default 14.0.
+--deps-prefix   Directory with lib/libmpv.2.dylib and bin/ffmpeg, bin/ffprobe.
+                Required when the machine's Homebrew binaries need a newer OS
+                than --min-macos. Do not point this at /opt/homebrew on macOS 26.
+EOF
   exit 2
 }
 
 CONFIG="Release"
 SIGN_IDENTITY="-"
+MIN_MACOS="14.0"
+DEPS_PREFIX=""
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
 while [[ $# -gt 0 ]]; do
@@ -22,6 +39,16 @@ while [[ $# -gt 0 ]]; do
     --sign-identity)
       [[ $# -ge 2 ]] || usage
       SIGN_IDENTITY="$2"
+      shift 2
+      ;;
+    --min-macos)
+      [[ $# -ge 2 ]] || usage
+      MIN_MACOS="$2"
+      shift 2
+      ;;
+    --deps-prefix)
+      [[ $# -ge 2 ]] || usage
+      DEPS_PREFIX="$2"
       shift 2
       ;;
     -h|--help)
@@ -104,8 +131,40 @@ case "$MARKETING_VERSION" in
     ;;
 esac
 
+if [[ -n "$DEPS_PREFIX" ]]; then
+  if [[ ! -d "$DEPS_PREFIX/lib" || ! -d "$DEPS_PREFIX/bin" ]]; then
+    echo "error: --deps-prefix must contain lib/ and bin/: $DEPS_PREFIX" >&2
+    exit 1
+  fi
+  export DEPS_PREFIX
+  export ALLOW_HOST_BREW=0
+  export LIBMPV_PATH="$DEPS_PREFIX/lib/libmpv.2.dylib"
+  export FFMPEG_PATH="$DEPS_PREFIX/bin/ffmpeg"
+  export FFPROBE_PATH="$DEPS_PREFIX/bin/ffprobe"
+elif [[ -e "${FFMPEG_PATH:-/opt/homebrew/bin/ffmpeg}" ]]; then
+  host_bin="${FFMPEG_PATH:-/opt/homebrew/bin/ffmpeg}"
+  if command -v otool >/dev/null 2>&1 || command -v vtool >/dev/null 2>&1; then
+    host_min=$( { vtool -show-build "$host_bin" 2>/dev/null || otool -l "$host_bin"; } | "$ROOT/scripts/check-minos.sh" --parse || true )
+    if [[ -n "${host_min:-}" ]]; then
+      oldest=$(printf '%s\n%s\n' "$MIN_MACOS" "$host_min" | sort -V | head -n 1)
+      if [[ "$oldest" == "$MIN_MACOS" && "$host_min" != "$MIN_MACOS" ]]; then
+        echo "error: $host_bin requires macOS $host_min, newer than --min-macos $MIN_MACOS" >&2
+        echo "Pass --deps-prefix with arm64_sonoma (14) or arm64_sequoia (15) bottles. Do not bundle this Homebrew." >&2
+        exit 1
+      fi
+    fi
+  fi
+fi
+
 "$ROOT/scripts/bundle-deps.sh" "$APP" --sign-identity "$SIGN_IDENTITY"
 codesign --verify --deep --strict "$APP"
+
+check_args=("$ROOT/scripts/check-minos.sh" --max "$MIN_MACOS" "$APP/Contents/MacOS/MPEGStreamEdit")
+shopt -s nullglob
+check_args+=("$APP/Contents/Resources/bin/"*)
+check_args+=("$APP/Contents/Frameworks/"*.dylib)
+shopt -u nullglob
+"${check_args[@]}"
 
 mkdir -p "$ROOT/dist"
 ZIP="$ROOT/dist/MPEGStreamEdit-${MARKETING_VERSION}-arm64.zip"

@@ -226,15 +226,19 @@ resolve_dep() {
   esac
 
   base=$(basename "$ref")
+  if [[ -n "${DEPS_PREFIX:-}" && -e "$DEPS_PREFIX/lib/$base" ]]; then
+    real_path "$DEPS_PREFIX/lib/$base"
+    return 0
+  fi
   if [[ -e "$origin_dir/$base" ]]; then
     real_path "$origin_dir/$base"
     return 0
   fi
-  if [[ -e "/opt/homebrew/lib/$base" ]]; then
+  if [[ "${ALLOW_HOST_BREW:-1}" != "0" && -e "/opt/homebrew/lib/$base" ]]; then
     real_path "/opt/homebrew/lib/$base"
     return 0
   fi
-  if [[ -e "/usr/local/lib/$base" ]]; then
+  if [[ "${ALLOW_HOST_BREW:-1}" != "0" && -e "/usr/local/lib/$base" ]]; then
     real_path "/usr/local/lib/$base"
     return 0
   fi

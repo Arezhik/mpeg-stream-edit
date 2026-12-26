@@ -29,3 +29,15 @@ Core tests do not need the app window:
 ```bash
 swift test
 ```
+
+## Package a zip
+
+`scripts/package-app.sh` builds the app, copies libmpv, ffmpeg, and ffprobe inside it, and writes `dist/MPEGStreamEdit-<version>-arm64.zip`. The default minimum OS is 14.0.
+
+Homebrew on macOS 26 builds binaries that need macOS 26. The script refuses those. On that machine, stage Sonoma or Sequoia bottles (a `lib/` and `bin/` tree) and pass them in:
+
+```bash
+scripts/package-app.sh --min-macos 14.0 --deps-prefix /path/to/arm64_sonoma
+```
+
+After the copy, every bundled binary and dylib is checked. The build stops if any minimum OS is newer than `--min-macos`, or if any `/opt/homebrew` or `/usr/local` install name is left behind.
