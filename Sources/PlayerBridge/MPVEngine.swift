@@ -145,6 +145,7 @@ public final class MPVEngine: @unchecked Sendable {
             "input-default-bindings": "no",
             "input-vo-keyboard": "no",
             "terminal": "no",
+            "deinterlace": "auto",
         ]
         for (key, value) in options {
             _ = mpv_shim_set_option_string(ctx, key, value)
@@ -161,6 +162,7 @@ public final class MPVEngine: @unchecked Sendable {
         let user = Unmanaged.passUnretained(wakeup).toOpaque()
         mpv_shim_render_set_wakeup(render, wakeupThunk, user)
         _ = mpv_shim_set_double(ctx, "volume", 100)
+        _ = mpv_shim_set_string(ctx, "deinterlace", "auto")
         if let pending = loadQueue.bootSucceeded() {
             performLoad(pending)
         }
