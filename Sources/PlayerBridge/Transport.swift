@@ -3,6 +3,7 @@ import Foundation
 public enum TransportKey: Equatable, Sendable {
     case j, k, l, space
     case stepBack, stepForward
+    case gopBack, gopForward
     case jumpStart, jumpEnd
 }
 
@@ -54,6 +55,8 @@ public struct PlaybackClock: Equatable, Sendable {
             return step(frames: 1)
         case .stepBack:
             return step(frames: -1)
+        case .gopForward, .gopBack:
+            return rate == 0 ? .pause : .play(rate: rate)
         case .jumpStart:
             rate = 0
             time = 0
@@ -83,6 +86,43 @@ public struct PlaybackClock: Equatable, Sendable {
         if duration > 0 && next > duration { next = duration }
         time = next
         return .frameStep(frames)
+    }
+}
+
+public enum GOPStep {
+    /// Keeps a playhead that is already on a keyframe from selecting that same boundary.
+    public static let epsilon: TimeInterval = 0.001
+
+    /// Next keyframe strictly after `time + epsilon`. Nil at the last GOP.
+    public static func next(after time: TimeInterval, keyframes: [TimeInterval], epsilon: TimeInterval = GOPStep.epsilon) -> TimeInterval? {
+        let limit = time + epsilon
+        var low = 0
+        var high = keyframes.count
+        while low < high {
+            let mid = (low + high) / 2
+            if keyframes[mid] <= limit {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        return low < keyframes.count ? keyframes[low] : nil
+    }
+
+    /// Previous keyframe strictly before `time - epsilon`. Nil at the first GOP.
+    public static func previous(before time: TimeInterval, keyframes: [TimeInterval], epsilon: TimeInterval = GOPStep.epsilon) -> TimeInterval? {
+        let limit = time - epsilon
+        var low = 0
+        var high = keyframes.count
+        while low < high {
+            let mid = (low + high) / 2
+            if keyframes[mid] < limit {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        return low == 0 ? nil : keyframes[low - 1]
     }
 }
 

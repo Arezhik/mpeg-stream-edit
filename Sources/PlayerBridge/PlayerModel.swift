@@ -168,6 +168,16 @@ public final class PlayerModel {
 
     public func handle(_ key: TransportKey) {
         guard phase == .ready || phase == .loading else { return }
+        switch key {
+        case .gopForward:
+            stepGOP(forward: true)
+            return
+        case .gopBack:
+            stepGOP(forward: false)
+            return
+        default:
+            break
+        }
         scrubbing = false
         let command = clock.handle(key)
         shuttleRate = clock.rate
@@ -184,6 +194,16 @@ public final class PlayerModel {
             time = clock.time
             engine.perform(command)
         }
+    }
+
+    public func stepGOP(forward: Bool) {
+        guard phase == .ready || phase == .loading, duration > 0 else { return }
+        let target = forward
+            ? GOPStep.next(after: time, keyframes: keyframeTimes)
+            : GOPStep.previous(before: time, keyframes: keyframeTimes)
+        guard let target else { return }
+        scrubbing = false
+        seek(timeline: target, pausing: true)
     }
 
     public func seek(fraction: Double) {

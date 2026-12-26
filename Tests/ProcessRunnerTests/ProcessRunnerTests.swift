@@ -89,6 +89,25 @@ final class ProcessRunnerTests: XCTestCase {
         XCTAssertEqual(ProbeDecode.times(from: "1.0\nN/A\n2.5,K\n"), [1, 2.5])
     }
 
+    func testKeyframeFlagsKeepOnlyKPackets() {
+        let output = """
+        0.000000,K__
+        0.033367,__
+        N/A,K__
+        0.500000|K_
+        0.500000,K
+        1.000000,__D
+        1.500000,KD
+        not-a-time,K
+        """
+        XCTAssertEqual(ProbeDecode.keyframeTimes(from: output), [0, 0.5, 1.5])
+        XCTAssertTrue(ProbeDecode.sawKeyframeFlags(in: output))
+        XCTAssertEqual(ProbeDecode.keyframeTimes(from: "0.033,0\n0.500,1\nN/A,1\n"), [0.5])
+        XCTAssertEqual(ProbeDecode.keyframeTimes(from: "1.0,__\n2.0,__\n"), [])
+        XCTAssertEqual(ProbeDecode.keyframeTimes(from: "1.0\nN/A\n2.5\n2.5\n"), [1, 2.5])
+        XCTAssertFalse(ProbeDecode.sawKeyframeFlags(in: "1.0\n2.5\n"))
+    }
+
     func testInvalidProbeJSONThrows() {
         XCTAssertThrowsError(try ProbeDecode.asset(json: "nope", url: URL(fileURLWithPath: "/in.mpg"))) { error in
             XCTAssertEqual(error as? ProbeError, .invalidJSON)

@@ -15,19 +15,20 @@ public struct FFprobeService: Sendable {
         return try ProbeDecode.asset(json: output.stdout, url: URL(fileURLWithPath: path))
     }
 
-    /// Packet PTS first. If that index is empty, best-effort frame time. A non-zero exit throws.
+    /// True keyframes only. `-skip_frame nokey` does not filter MPEG-2 packets, so the `K` flag is required.
     public func probeKeyframes(path: String) async throws -> [TimeInterval] {
         let packets = try await run([
             "-v", "error", "-select_streams", "v:0", "-skip_frame", "nokey",
-            "-show_entries", "packet=pts_time", "-of", "csv=p=0", path,
+            "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0", path,
         ])
-        let fromPackets = ProbeDecode.times(from: packets.stdout)
-        if !fromPackets.isEmpty { return fromPackets.sorted() }
+        let fromPackets = ProbeDecode.keyframeTimes(from: packets.stdout)
+        if !fromPackets.isEmpty { return fromPackets }
+        if ProbeDecode.sawKeyframeFlags(in: packets.stdout) { return [] }
         let frames = try await run([
             "-v", "error", "-select_streams", "v:0", "-skip_frame", "nokey",
-            "-show_entries", "frame=best_effort_timestamp_time", "-of", "csv=p=0", path,
+            "-show_entries", "frame=best_effort_timestamp_time,key_frame", "-of", "csv=p=0", path,
         ])
-        return ProbeDecode.times(from: frames.stdout).sorted()
+        return ProbeDecode.keyframeTimes(from: frames.stdout)
     }
 
     /// Metadata is required. A broken index becomes an empty keyframe list so playback can still start.
