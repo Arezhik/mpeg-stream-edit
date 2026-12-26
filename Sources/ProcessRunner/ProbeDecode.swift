@@ -48,6 +48,53 @@ enum ProbeDecode {
         }
     }
 
+    /// `pts_time,flags` rows whose flags contain `K`, or `time,1` key-frame rows.
+    /// Bare timestamps are kept only when ffprobe printed no flag column at all.
+    static func keyframeTimes(from output: String) -> [TimeInterval] {
+        var flagged: [TimeInterval] = []
+        var bare: [TimeInterval] = []
+        var seen = Set<TimeInterval>()
+        var sawFlags = false
+        for line in output.split(whereSeparator: \.isNewline) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty { continue }
+            let separator: Character? = trimmed.contains(",") ? "," : (trimmed.contains("|") ? "|" : nil)
+            guard let separator else {
+                if let time = finiteTime(trimmed) { bare.append(time) }
+                continue
+            }
+            sawFlags = true
+            let parts = trimmed.split(separator: separator, maxSplits: 1, omittingEmptySubsequences: false)
+            guard parts.count == 2 else { continue }
+            let stamp = parts[0].trimmingCharacters(in: .whitespaces)
+            if stamp.isEmpty || stamp == "N/A" { continue }
+            guard isKeyframeFlag(parts[1]), let time = finiteTime(stamp) else { continue }
+            if seen.insert(time).inserted { flagged.append(time) }
+        }
+        if sawFlags { return flagged.sorted() }
+        var bareSeen = Set<TimeInterval>()
+        return bare.filter { bareSeen.insert($0).inserted }.sorted()
+    }
+
+    static func sawKeyframeFlags(in output: String) -> Bool {
+        for line in output.split(whereSeparator: \.isNewline) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.contains(",") || trimmed.contains("|") { return true }
+        }
+        return false
+    }
+
+    private static func isKeyframeFlag(_ flags: Substring) -> Bool {
+        if flags.contains("K") { return true }
+        let token = flags.trimmingCharacters(in: .whitespaces)
+        return token == "1"
+    }
+
+    private static func finiteTime(_ text: String) -> TimeInterval? {
+        guard let time = Double(text), time.isFinite else { return nil }
+        return time
+    }
+
     static func frameRate(r: String?, avg: String?) -> Double? {
         let raw = rate(r)
         let average = rate(avg)

@@ -325,6 +325,8 @@ private final class KeyTarget: @unchecked Sendable {
         switch keyCode {
         case 123: return .transport(.stepBack)
         case 124: return .transport(.stepForward)
+        case 125: return .transport(.gopBack)
+        case 126: return .transport(.gopForward)
         case 115: return .transport(.jumpStart)
         case 119: return .transport(.jumpEnd)
         case 49: return repeated ? nil : .transport(.space)
