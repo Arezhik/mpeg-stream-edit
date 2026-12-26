@@ -193,19 +193,26 @@ public final class PlayerModel {
             scrubbing = false
             backStep = nil
             holdPlayheadUntil = .distantPast
-            engine.perform(command)
+            if let point = timeline.point(at: clock.time) {
+                engine.play(from: point.sourceTime, rate: clock.rate)
+            } else {
+                engine.perform(command)
+            }
         case .pause, .reposition:
             engine.perform(command)
         case .frameStep(let frames):
             time = clock.time
-            if frames < 0 {
+            if frames < 0, let point = timeline.point(at: clock.time) {
                 holdPlayheadUntil = .distantPast
                 backStep = BackStepWatch(
                     anchor: anchor,
                     fps: fps,
                     deadline: Date().addingTimeInterval(1.5)
                 )
-            } else if let point = timeline.point(at: clock.time) {
+                engine.showFrame(at: point.sourceTime)
+                break
+            }
+            if let point = timeline.point(at: clock.time) {
                 backStep = nil
                 holdPlayhead(source: point.sourceTime, slop: FrameStepGuard.tolerance(fps: fps))
             }

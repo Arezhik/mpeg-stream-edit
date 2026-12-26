@@ -43,6 +43,8 @@ public final class MPVEngine: @unchecked Sendable {
     private var sawFrame = false
     private var fileOpen = false
     private var loadQueue = EngineLoadQueue()
+    /// Source time that must land before audio sync is allowed to run again.
+    private var syncAfterSeek: TimeInterval?
     private let wakeup: Wakeup
 
     public init() {
@@ -98,13 +100,39 @@ public final class MPVEngine: @unchecked Sendable {
                 _ = mpv_shim_command(ctx, "seek", String(time), "absolute+exact", nil)
             case .frameStep(let frames):
                 _ = mpv_shim_set_flag(ctx, "pause", 1)
-                // Audio sync pulls a backward frame forward again on MPEG-2.
                 _ = mpv_shim_set_string(ctx, "video-sync", "desync")
                 let name = frames >= 0 ? "frame-step" : "frame-back-step"
                 for _ in 0..<max(1, abs(frames)) {
                     _ = mpv_shim_command(ctx, name, nil, nil, nil)
                 }
             }
+        }
+    }
+
+    /// Shows one source frame and leaves the playback clock there. `frame-back-step` does not move a hardware-decoded MPEG-2 picture.
+    public func showFrame(at sourceTime: TimeInterval) {
+        queue.async {
+            guard let ctx = self.ctx else { return }
+            self.syncAfterSeek = nil
+            _ = mpv_shim_set_flag(ctx, "pause", 1)
+            _ = mpv_shim_set_string(ctx, "video-sync", "desync")
+            _ = mpv_shim_set_string(ctx, "hr-seek", "yes")
+            _ = mpv_shim_command(ctx, "seek", String(sourceTime), "absolute+exact", nil)
+        }
+    }
+
+    /// Starts playback at a source time. Audio sync stays off until that seek has landed, so it cannot pull the picture back.
+    public func play(from sourceTime: TimeInterval, rate: Double) {
+        queue.async {
+            guard let ctx = self.ctx else { return }
+            let backward = rate < 0
+            self.syncAfterSeek = sourceTime
+            _ = mpv_shim_set_flag(ctx, "pause", 1)
+            _ = mpv_shim_set_string(ctx, "video-sync", "desync")
+            _ = mpv_shim_command(ctx, "seek", String(sourceTime), "absolute+exact", nil)
+            _ = mpv_shim_set_string(ctx, "play-dir", backward ? "backward" : "forward")
+            _ = mpv_shim_set_double(ctx, "speed", abs(rate) == 0 ? 1 : abs(rate))
+            _ = mpv_shim_set_flag(ctx, "pause", 0)
         }
     }
 
@@ -212,6 +240,10 @@ public final class MPVEngine: @unchecked Sendable {
             if event.event_id == 7 && event.end_reason == 4 { published.endError = true }
             if snap.has_audio != 0 { published.audioPlayable = true }
             emit(published)
+            if let target = syncAfterSeek, snap.has_time != 0, abs(snap.time_pos - target) < 0.5 {
+                _ = mpv_shim_set_string(ctx, "video-sync", "audio")
+                syncAfterSeek = nil
+            }
         }
         if snap.has_size != 0 && snap.dwidth > 1 && snap.dheight > 1 {
             renderWidth = Int(snap.dwidth)
