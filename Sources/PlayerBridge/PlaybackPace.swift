@@ -11,6 +11,25 @@ enum PlayheadCadence {
     }
 }
 
+/// Remembers the shuttle rate from the start of a click or drag.
+struct ScrubGesture: Equatable {
+    private(set) var resumeRate: Double = 0
+    private(set) var active = false
+
+    var pauses: Bool { resumeRate == 0 }
+
+    mutating func begin(rate: Double) {
+        guard !active else { return }
+        resumeRate = rate
+        active = true
+    }
+
+    mutating func end() {
+        active = false
+        resumeRate = 0
+    }
+}
+
 /// Timeline keyframe ticks for one loaded asset. Rebuilt only when the path, index, or edit changes.
 struct KeyframeTimelineCache: Equatable {
     private var path: String?

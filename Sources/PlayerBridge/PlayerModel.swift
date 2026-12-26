@@ -62,6 +62,7 @@ public final class PlayerModel {
     private var scrubTarget: TimeInterval?
     private var scrubArmed = false
     private var scrubGeneration = 0
+    private var scrubGesture = ScrubGesture()
     private var loadGeneration = 0
     private var lastScrubSent = Date.distantPast
     nonisolated private let engine: MPVEngine
@@ -139,6 +140,7 @@ public final class PlayerModel {
         jumpMisses = 0
         holdPlayheadUntil = .distantPast
         scrubbing = false
+        scrubGesture.end()
         scrubTarget = nil
         scrubArmed = false
         scrubGeneration += 1
@@ -215,10 +217,15 @@ public final class PlayerModel {
     /// Scrub to a timeline time. mpv seeks are coalesced so a drag cannot queue hundreds of exact seeks.
     public func seek(to timelineTime: TimeInterval) {
         guard duration > 0 else { return }
+        scrubGesture.begin(rate: shuttleRate)
         let clamped = min(max(timelineTime, 0), duration)
         clock.duration = duration
-        _ = clock.seek(to: clamped)
-        shuttleRate = clock.rate
+        if scrubGesture.pauses {
+            _ = clock.seek(to: clamped)
+            shuttleRate = 0
+        } else {
+            clock.time = clamped
+        }
         scrubbing = true
         holdPlayhead(source: timeline.point(at: clamped)?.sourceTime ?? clamped)
         jumpTarget = nil
@@ -245,6 +252,7 @@ public final class PlayerModel {
         scrubbing = false
         scrubArmed = false
         flushScrub()
+        scrubGesture.end()
     }
 
     public func setInAtPlayhead() {
@@ -585,7 +593,14 @@ public final class PlayerModel {
         guard let target = scrubTarget else { return }
         scrubTarget = nil
         lastScrubSent = Date()
-        seek(timeline: target, pausing: true)
+        let pauses = scrubGesture.pauses
+        let rate = scrubGesture.resumeRate
+        seek(timeline: target, pausing: pauses)
+        if !pauses {
+            shuttleRate = rate
+            clock.resume(rate: rate)
+            engine.perform(.play(rate: rate))
+        }
     }
 
     private func place(_ edge: MarkEdge, at timelineTime: TimeInterval) {
