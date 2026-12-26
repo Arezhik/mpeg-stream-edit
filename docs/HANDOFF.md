@@ -73,7 +73,7 @@ Phase 5, export and batch. `Sources/ProcessRunner/ExportQueue.swift`, `Sources/P
 - Do not treat a finished progress stream as success. Check the exit status.
 - Do not replace the player with AVPlayer.
 - Do not put `PlayerModel.time` back on the mpv source clock. Removed spans are not part of the timeline.
-- Do not pause the shuttle when skipping a cut. `reposition` exists so play continues. A user seek still uses `seek`, which pauses.
+- Do not pause the shuttle when skipping a cut. `reposition` exists so play continues. A click or scrub keeps the shuttle rate from the start of the gesture: paused stays paused, and a playing J/L rate resumes at the new time.
 - Do not fail playback because the probe failed or the keyframe index is empty.
 - Do not start an export from `PlayerModel` or the mpv engine. The sheet and the batch window call `FFmpegRunner`.
 - Do not skip `ExportPlan.warning`, and do not start a job that `ExportError.overwritesSource` would reject.

@@ -78,6 +78,11 @@ public struct PlaybackClock: Equatable, Sendable {
         return .seek(next)
     }
 
+    /// Puts the shuttle back after a click or scrub that should not pause.
+    public mutating func resume(rate: Double) {
+        self.rate = rate
+    }
+
     private mutating func step(frames: Int) -> TransportCommand {
         rate = 0
         let frame = 1.0 / max(fps, 1)

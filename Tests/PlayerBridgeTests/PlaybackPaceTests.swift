@@ -5,6 +5,22 @@ import XCTest
 final class PlaybackPaceTests: XCTestCase {
     private let file = URL(fileURLWithPath: "/tmp/show.mpg")
 
+    func testScrubKeepsTheRateFromTheStartOfTheGesture() {
+        var gesture = ScrubGesture()
+        gesture.begin(rate: 2)
+        gesture.begin(rate: 0)
+        XCTAssertFalse(gesture.pauses)
+        XCTAssertEqual(gesture.resumeRate, 2)
+        gesture.end()
+        XCTAssertTrue(gesture.pauses)
+        gesture.begin(rate: 0)
+        XCTAssertTrue(gesture.pauses)
+        gesture.end()
+        gesture.begin(rate: -4)
+        XCTAssertFalse(gesture.pauses)
+        XCTAssertEqual(gesture.resumeRate, -4)
+    }
+
     func testPlayheadSkipsSubFrameNoise() {
         XCTAssertFalse(PlayheadCadence.shouldPublish(from: 1, to: 1, fps: 29.97))
         XCTAssertFalse(PlayheadCadence.shouldPublish(from: 1, to: 1.01, fps: 29.97))
