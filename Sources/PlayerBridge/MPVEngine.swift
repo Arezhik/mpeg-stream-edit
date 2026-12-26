@@ -89,6 +89,7 @@ public final class MPVEngine: @unchecked Sendable {
                 let backward = rate < 0
                 _ = mpv_shim_set_string(ctx, "play-dir", backward ? "backward" : "forward")
                 _ = mpv_shim_set_double(ctx, "speed", abs(rate) == 0 ? 1 : abs(rate))
+                _ = mpv_shim_set_string(ctx, "video-sync", "audio")
                 _ = mpv_shim_set_flag(ctx, "pause", 0)
             case .seek(let time):
                 _ = mpv_shim_set_flag(ctx, "pause", 1)
@@ -97,6 +98,8 @@ public final class MPVEngine: @unchecked Sendable {
                 _ = mpv_shim_command(ctx, "seek", String(time), "absolute+exact", nil)
             case .frameStep(let frames):
                 _ = mpv_shim_set_flag(ctx, "pause", 1)
+                // Audio sync pulls a backward frame forward again on MPEG-2.
+                _ = mpv_shim_set_string(ctx, "video-sync", "desync")
                 let name = frames >= 0 ? "frame-step" : "frame-back-step"
                 for _ in 0..<max(1, abs(frames)) {
                     _ = mpv_shim_command(ctx, name, nil, nil, nil)
@@ -146,6 +149,8 @@ public final class MPVEngine: @unchecked Sendable {
             "input-vo-keyboard": "no",
             "terminal": "no",
             "deinterlace": "auto",
+            "hr-seek": "yes",
+            "hr-seek-framedrop": "no",
         ]
         for (key, value) in options {
             _ = mpv_shim_set_option_string(ctx, key, value)

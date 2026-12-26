@@ -59,6 +59,7 @@ public final class PlayerModel {
     private var holdPlayheadUntil = Date.distantPast
     private var heldSource: TimeInterval = 0
     private var holdSlop: TimeInterval = 0.2
+    private var backStep: BackStepWatch?
     private var scrubbing = false
     private var scrubTarget: TimeInterval?
     private var scrubArmed = false
@@ -139,6 +140,7 @@ public final class PlayerModel {
         jumpTarget = nil
         jumpMisses = 0
         holdPlayheadUntil = .distantPast
+        backStep = nil
         scrubbing = false
         scrubTarget = nil
         scrubArmed = false
@@ -180,25 +182,32 @@ public final class PlayerModel {
             break
         }
         scrubbing = false
+        let anchor = time
         let command = clock.handle(key)
         shuttleRate = clock.rate
         switch command {
         case .seek(let timelineTime):
+            backStep = nil
             seek(timeline: timelineTime, pausing: true)
         case .play:
             scrubbing = false
+            backStep = nil
             holdPlayheadUntil = .distantPast
             engine.perform(command)
         case .pause, .reposition:
             engine.perform(command)
         case .frameStep(let frames):
             time = clock.time
-            if let point = timeline.point(at: clock.time) {
+            if frames < 0 {
+                holdPlayheadUntil = .distantPast
+                backStep = BackStepWatch(
+                    anchor: anchor,
+                    fps: fps,
+                    deadline: Date().addingTimeInterval(1.5)
+                )
+            } else if let point = timeline.point(at: clock.time) {
+                backStep = nil
                 holdPlayhead(source: point.sourceTime, slop: FrameStepGuard.tolerance(fps: fps))
-                if frames < 0 {
-                    performSourceSeek(point, pausing: true)
-                    break
-                }
             }
             engine.perform(command)
         }
@@ -477,6 +486,15 @@ public final class PlayerModel {
     }
 
     private func ingest(sourceTime: TimeInterval) {
+        if var watch = backStep {
+            switch watch.observe(sourceTime) {
+            case .wait:
+                backStep = watch
+                return
+            case .landed, .giveUp:
+                backStep = nil
+            }
+        }
         guard timeline.duration > 0, let loadedPath, !scrubbing else { return }
         let sourceURL = URL(fileURLWithPath: loadedPath)
         guard let result = timeline.follow(

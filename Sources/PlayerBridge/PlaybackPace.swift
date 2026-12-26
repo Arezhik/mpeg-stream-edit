@@ -22,6 +22,41 @@ enum FrameStepGuard {
     }
 }
 
+/// `frame-back-step` rewinds to a keyframe, then decodes forward. Time samples during that walk must not count as the landing, or the picture is pulled back to the frame it left.
+struct BackStepWatch: Equatable {
+    var anchor: TimeInterval
+    var fps: Double
+    var deadline: Date
+    private var previous: TimeInterval?
+    private var stableHits = 0
+
+    init(anchor: TimeInterval, fps: Double, deadline: Date) {
+        self.anchor = anchor
+        self.fps = fps
+        self.deadline = deadline
+    }
+
+    enum Decision: Equatable {
+        case wait
+        case landed
+        case giveUp
+    }
+
+    mutating func observe(_ reported: TimeInterval, now: Date = Date()) -> Decision {
+        if now >= deadline { return .giveUp }
+        let frame = 1 / max(fps, 1)
+        let oneFrameBack = reported <= anchor - (frame * 0.5) && reported >= anchor - (frame * 1.5)
+        let stillAdvancing = previous.map { reported > $0 + frame * 0.25 } ?? false
+        previous = reported
+        if oneFrameBack && !stillAdvancing {
+            stableHits += 1
+        } else {
+            stableHits = 0
+        }
+        return stableHits >= 2 ? .landed : .wait
+    }
+}
+
 /// Timeline keyframe ticks for one loaded asset. Rebuilt only when the path, index, or edit changes.
 struct KeyframeTimelineCache: Equatable {
     private var path: String?

@@ -14,6 +14,22 @@ final class PlaybackPaceTests: XCTestCase {
         XCTAssertFalse(FrameStepGuard.landed(reported: target - (1 / fps), target: target, fps: fps))
     }
 
+    func testBackStepIgnoresTheKeyframeRewindAndTheFrameItLeft() {
+        let frame = 1 / 29.97
+        var watch = BackStepWatch(anchor: 10, fps: 29.97, deadline: Date().addingTimeInterval(2))
+        XCTAssertEqual(watch.observe(10), .wait)
+        XCTAssertEqual(watch.observe(8), .wait)
+        XCTAssertEqual(watch.observe(9.2), .wait)
+        XCTAssertEqual(watch.observe(10 - frame), .wait)
+        XCTAssertEqual(watch.observe(10 - frame), .wait)
+        XCTAssertEqual(watch.observe(10 - frame + 0.0001), .landed)
+        var overshot = BackStepWatch(anchor: 10, fps: 29.97, deadline: Date().addingTimeInterval(2))
+        XCTAssertEqual(overshot.observe(10 - frame), .wait)
+        XCTAssertEqual(overshot.observe(10), .wait)
+        var expired = BackStepWatch(anchor: 10, fps: 29.97, deadline: Date().addingTimeInterval(-1))
+        XCTAssertEqual(expired.observe(10), .giveUp)
+    }
+
     func testPlayheadSkipsSubFrameNoise() {
         XCTAssertFalse(PlayheadCadence.shouldPublish(from: 1, to: 1, fps: 29.97))
         XCTAssertFalse(PlayheadCadence.shouldPublish(from: 1, to: 1.01, fps: 29.97))
