@@ -27,6 +27,8 @@ typedef struct mpv_shim_snapshot {
     int has_pause;
     int has_eof;
     int has_size;
+    double audio_pts;
+    int has_audio;
 } mpv_shim_snapshot;
 
 int mpv_shim_open(const char *path);

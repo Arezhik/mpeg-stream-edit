@@ -5,15 +5,6 @@ import Observation
 import ProcessRunner
 import UniformTypeIdentifiers
 
-public enum PlayerPhase: Equatable, Sendable {
-    case empty
-    case loading
-    case ready
-    case missing
-    case unsupported
-    case missingLibrary
-}
-
 struct EditSnapshot: Equatable {
     var timeline: ProjectTimeline
     var streams: [MediaStream]
@@ -40,6 +31,8 @@ public final class PlayerModel {
         didSet { engine.setVolume(volume) }
     }
 
+    /// How long `.loading` may last before it becomes `.error`.
+    public var loadTimeout: TimeInterval = LoadSignals.defaultTimeout
     public var frameHandler: (@MainActor (FrameBuffer) -> Void)?
 
     public var keyframeTimes: [TimeInterval] {
@@ -69,6 +62,7 @@ public final class PlayerModel {
     private var scrubTarget: TimeInterval?
     private var scrubArmed = false
     private var scrubGeneration = 0
+    private var loadGeneration = 0
     private var lastScrubSent = Date.distantPast
     nonisolated private let engine: MPVEngine
     nonisolated private let probeGate = ProbeGate()
@@ -118,6 +112,7 @@ public final class PlayerModel {
     }
 
     public func open(url: URL) {
+        loadGeneration += 1
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), !isDirectory.boolValue else {
             phase = .missing
@@ -157,6 +152,7 @@ public final class PlayerModel {
         awaitingFile = true
         engine.load(path: url.path)
         startProbe(path: url.path)
+        armLoadTimeout()
     }
 
     public func openPanel() {
@@ -298,8 +294,8 @@ public final class PlayerModel {
 
     fileprivate func apply(_ snapshot: EngineSnapshot) {
         if let message = snapshot.failedMessage {
-            phase = .missingLibrary
-            statusDetail = message
+            awaitingFile = false
+            applyLoad(.libraryFailure(message))
             return
         }
         if snapshot.fps > 0 {
@@ -317,11 +313,11 @@ public final class PlayerModel {
                 statusDetail = "This file can't be played"
             }
         }
-        if phase == .missingLibrary || phase == .unsupported { return }
+        if phase == .missingLibrary || phase == .unsupported || phase == .error { return }
 
-        let blocked = awaitingFile && !snapshot.fileLoaded
         if snapshot.fileLoaded {
             awaitingFile = false
+            applyLoad(.fileLoaded)
             if let pending = pendingSourceTime {
                 pendingSourceTime = nil
                 noteDuration(snapshot.duration)
@@ -332,8 +328,12 @@ public final class PlayerModel {
                 }
                 return
             }
+        } else if snapshot.audioPlayable {
+            applyLoad(.audioPlayable)
         }
-        if blocked { return }
+        let stillWaiting = awaitingFile && !snapshot.fileLoaded
+        if stillWaiting && pendingSourceTime != nil { return }
+        if stillWaiting && !snapshot.audioPlayable { return }
         noteDuration(snapshot.duration)
         if snapshot.duration > 0 && snapshot.time >= 0 {
             ingest(sourceTime: snapshot.time)
@@ -342,8 +342,34 @@ public final class PlayerModel {
 
     fileprivate func present(_ frame: FrameBuffer) {
         sawFrame = true
-        if phase == .loading { phase = .ready }
+        applyLoad(.framePresented)
         frameHandler?(frame)
+    }
+
+    private func applyLoad(_ signal: LoadSignal) {
+        switch LoadSignals.effect(phase: phase, signal: signal, timeout: loadTimeout) {
+        case .none:
+            break
+        case .ready:
+            phase = .ready
+        case .libraryFailure(let message):
+            phase = .missingLibrary
+            statusDetail = message
+        case .timedOut(let message):
+            phase = .error
+            statusDetail = message
+        }
+    }
+
+    private func armLoadTimeout() {
+        let generation = loadGeneration
+        let timeout = loadTimeout
+        Task { @MainActor in
+            let nanos = UInt64((max(0.0, timeout) * 1_000_000_000).rounded())
+            try? await Task.sleep(nanoseconds: nanos)
+            guard generation == self.loadGeneration else { return }
+            self.applyLoad(.timedOut)
+        }
     }
 
     fileprivate func adoptProbe(_ asset: MediaAsset) {
