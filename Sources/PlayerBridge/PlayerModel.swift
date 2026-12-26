@@ -58,6 +58,7 @@ public final class PlayerModel {
     private var jumpMisses = 0
     private var holdPlayheadUntil = Date.distantPast
     private var heldSource: TimeInterval = 0
+    private var holdSlop: TimeInterval = 0.2
     private var scrubbing = false
     private var scrubTarget: TimeInterval?
     private var scrubArmed = false
@@ -190,8 +191,15 @@ public final class PlayerModel {
             engine.perform(command)
         case .pause, .reposition:
             engine.perform(command)
-        case .frameStep:
+        case .frameStep(let frames):
             time = clock.time
+            if let point = timeline.point(at: clock.time) {
+                holdPlayhead(source: point.sourceTime, slop: FrameStepGuard.tolerance(fps: fps))
+                if frames < 0 {
+                    performSourceSeek(point, pausing: true)
+                    break
+                }
+            }
             engine.perform(command)
         }
     }
@@ -494,7 +502,7 @@ public final class PlayerModel {
         }
 
         if shuttleRate == 0, Date() < holdPlayheadUntil {
-            if case .inside(let point) = result, abs(sourceTime - heldSource) < 0.2 {
+            if case .inside(let point) = result, abs(sourceTime - heldSource) <= holdSlop {
                 holdPlayheadUntil = .distantPast
                 show(point)
             }
@@ -576,8 +584,9 @@ public final class PlayerModel {
         }
     }
 
-    private func holdPlayhead(source: TimeInterval) {
+    private func holdPlayhead(source: TimeInterval, slop: TimeInterval = 0.2) {
         heldSource = source
+        holdSlop = slop
         holdPlayheadUntil = Date().addingTimeInterval(2)
     }
 

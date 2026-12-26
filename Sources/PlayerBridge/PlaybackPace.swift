@@ -11,6 +11,17 @@ enum PlayheadCadence {
     }
 }
 
+/// A one-frame step must ignore a `time-pos` that is still on the frame we left.
+enum FrameStepGuard {
+    static func tolerance(fps: Double) -> TimeInterval {
+        0.9 / max(fps, 1)
+    }
+
+    static func landed(reported: TimeInterval, target: TimeInterval, fps: Double) -> Bool {
+        abs(reported - target) <= tolerance(fps: fps)
+    }
+}
+
 /// Timeline keyframe ticks for one loaded asset. Rebuilt only when the path, index, or edit changes.
 struct KeyframeTimelineCache: Equatable {
     private var path: String?

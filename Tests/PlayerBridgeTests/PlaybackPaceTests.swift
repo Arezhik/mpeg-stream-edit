@@ -5,6 +5,15 @@ import XCTest
 final class PlaybackPaceTests: XCTestCase {
     private let file = URL(fileURLWithPath: "/tmp/show.mpg")
 
+    func testFrameStepIgnoresTheFrameItJustLeft() {
+        let fps = 29.97
+        let target = 10.0 - (1 / fps)
+        XCTAssertFalse(FrameStepGuard.landed(reported: 10, target: target, fps: fps))
+        XCTAssertTrue(FrameStepGuard.landed(reported: target, target: target, fps: fps))
+        XCTAssertTrue(FrameStepGuard.landed(reported: target + 0.002, target: target, fps: fps))
+        XCTAssertFalse(FrameStepGuard.landed(reported: target - (1 / fps), target: target, fps: fps))
+    }
+
     func testPlayheadSkipsSubFrameNoise() {
         XCTAssertFalse(PlayheadCadence.shouldPublish(from: 1, to: 1, fps: 29.97))
         XCTAssertFalse(PlayheadCadence.shouldPublish(from: 1, to: 1.01, fps: 29.97))
