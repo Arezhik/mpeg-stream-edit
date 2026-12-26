@@ -36,6 +36,15 @@ struct MPEGStreamEditApp: App {
                 Button("Cut") { model.deleteSelection() }
                     .disabled(!model.canCut)
                     .accessibilityIdentifier("mpegStreamEdit.menu.cut")
+                Divider()
+                Button("Previous GOP") { model.stepGOP(forward: false) }
+                    .keyboardShortcut(.downArrow, modifiers: [])
+                    .disabled(model.phase != .ready)
+                    .accessibilityIdentifier("mpegStreamEdit.menu.previousGOP")
+                Button("Next GOP") { model.stepGOP(forward: true) }
+                    .keyboardShortcut(.upArrow, modifiers: [])
+                    .disabled(model.phase != .ready)
+                    .accessibilityIdentifier("mpegStreamEdit.menu.nextGOP")
             }
         }
 

@@ -29,7 +29,7 @@ Phase 1, edit model, rebuilt in `5b6b7e8`. `Sources/MediaCore/Models.swift` and 
 Phase 2, probe and runner, rebuilt in `98eccd0`. `Sources/ProcessRunner/`.
 
 - `ToolLocator.locate()` checks the app bundle `Resources/bin`, then Homebrew (`/opt/homebrew/bin`), then `/usr/local/bin`. `/usr/bin` is only a last resort.
-- `FFprobeService(executable:).probe(path:)` returns a `MediaAsset`. Metadata failure throws. A failed or empty keyframe index becomes `keyframes: []` and is not an error. `probeKeyframes` tries packet PTS, then `best_effort_timestamp_time`.
+- `FFprobeService(executable:).probe(path:)` returns a `MediaAsset`. Metadata failure throws. A failed or empty keyframe index becomes `keyframes: []` and is not an error. `probeKeyframes` keeps packet rows whose flags contain `K`. If that list is empty and ffprobe printed no flag column, it falls back to `best_effort_timestamp_time`.
 - Absurd `r_frame_rate` values such as `90000/1` are rejected. `avg_frame_rate` is used when it is between 1 and 120.
 - `FFmpegRunner(executable:).start(plan:totalDuration:)` returns an `ExportSession` with a progress stream and `value()`. It writes `concatFile` and creates output folders before each step. Arguments are an array. No shell.
 - Progress is `-progress pipe:1`. Unknown duration stays at 0 until the step ends. Updates are gated to 10 Hz except the final mark.
