@@ -36,11 +36,11 @@ public final class PlayerModel {
     public var frameHandler: (@MainActor (FrameBuffer) -> Void)?
 
     public var keyframeTimes: [TimeInterval] {
-        guard let asset, let openedURL else { return [] }
-        return timeline.keyframeTimes(sourceURL: openedURL, keyframes: asset.keyframes)
+        keyframeCache.times(sourceURL: openedURL, keyframes: asset?.keyframes ?? [], timeline: timeline)
     }
 
     private var clock = PlaybackClock()
+    private var keyframeCache = KeyframeTimelineCache()
     private var sawFrame = false
     private var timeline = ProjectTimeline()
     private var timelineEdited = false
@@ -298,12 +298,15 @@ public final class PlayerModel {
             applyLoad(.libraryFailure(message))
             return
         }
-        if snapshot.fps > 0 {
+        if snapshot.fps > 0, snapshot.fps != mpvFrameRate {
             mpvFrameRate = snapshot.fps
         }
         noteFrameRate()
         if snapshot.displayWidth > 0 && snapshot.displayHeight > 0 {
-            displayAspect = Double(snapshot.displayWidth) / Double(snapshot.displayHeight)
+            let aspect = Double(snapshot.displayWidth) / Double(snapshot.displayHeight)
+            if aspect != displayAspect {
+                displayAspect = aspect
+            }
         }
         if snapshot.endError {
             if sawFrame {
@@ -392,15 +395,17 @@ public final class PlayerModel {
     }
 
     private func noteFrameRate() {
+        let next: Double
         if mpvFrameRate >= 1 && mpvFrameRate <= 120 {
-            fps = mpvFrameRate
-            clock.fps = fps
+            next = mpvFrameRate
+        } else if let probed = probedFrameRate {
+            next = probed
+        } else {
             return
         }
-        if let probed = probedFrameRate {
-            fps = probed
-            clock.fps = fps
-        }
+        guard next != fps else { return }
+        fps = next
+        clock.fps = fps
     }
 
     private var probedFrameRate: Double? {
@@ -416,8 +421,11 @@ public final class PlayerModel {
     private func noteDuration(_ reported: TimeInterval) {
         guard reported > 0 else { return }
         if lockedProbeDuration {
-            duration = timeline.duration
-            clock.duration = duration
+            let span = timeline.duration
+            clock.duration = span
+            if duration != span {
+                duration = span
+            }
             return
         }
         installUnedited(reported)
@@ -426,8 +434,10 @@ public final class PlayerModel {
     private func installUnedited(_ seconds: TimeInterval) {
         guard !timelineEdited, seconds > 0, let openedURL else { return }
         if timeline.duration > 0, abs(timeline.duration - seconds) < 0.05 {
-            duration = timeline.duration
-            clock.duration = duration
+            clock.duration = timeline.duration
+            if duration != timeline.duration {
+                duration = timeline.duration
+            }
             return
         }
         timeline = ProjectTimeline.whole(url: openedURL, duration: seconds)
@@ -473,7 +483,7 @@ public final class PlayerModel {
 
         switch result {
         case .inside(let point):
-            show(point)
+            show(point, paced: true)
         case .jump(let point):
             beginJump(point, pausing: false)
         case .ended(let point):
@@ -491,12 +501,19 @@ public final class PlayerModel {
         performSourceSeek(point, pausing: pausing)
     }
 
-    private func show(_ point: TimelinePoint) {
+    private func show(_ point: TimelinePoint, paced: Bool = false) {
         activeSegmentID = point.segmentID
-        duration = timeline.duration
-        clock.duration = duration
+        let span = timeline.duration
+        clock.duration = span
+        if duration != span {
+            duration = span
+        }
         clock.time = point.timelineTime
-        time = point.timelineTime
+        if !paced || PlayheadCadence.shouldPublish(from: time, to: point.timelineTime, fps: fps) {
+            if time != point.timelineTime {
+                time = point.timelineTime
+            }
+        }
     }
 
     private func seek(timeline timelineTime: TimeInterval, pausing: Bool) {
@@ -593,17 +610,27 @@ public final class PlayerModel {
 
 private final class MainBox: @unchecked Sendable {
     nonisolated(unsafe) private weak var model: PlayerModel?
+    private let frames = LatestFrameSlot()
+    private let snapshots = LatestSnapshotSlot()
 
     func bind(_ model: PlayerModel) {
         self.model = model
     }
 
     func apply(_ snapshot: EngineSnapshot) {
-        Task { @MainActor in self.model?.apply(snapshot) }
+        guard snapshots.offer(snapshot) else { return }
+        Task { @MainActor in
+            guard let snapshot = self.snapshots.take() else { return }
+            self.model?.apply(snapshot)
+        }
     }
 
     func present(_ frame: FrameBuffer) {
-        Task { @MainActor in self.model?.present(frame) }
+        guard frames.offer(frame) else { return }
+        Task { @MainActor in
+            guard let frame = self.frames.take() else { return }
+            self.model?.present(frame)
+        }
     }
 
     func deliverProbe(_ asset: MediaAsset) {
