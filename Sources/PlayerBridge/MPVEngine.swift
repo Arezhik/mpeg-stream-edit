@@ -46,6 +46,10 @@ public final class MPVEngine: @unchecked Sendable {
     private var fileOpen = false
     private var loadQueue = EngineLoadQueue()
     private var propertyShots: [(due: Date, label: String)] = []
+    /// Latest paused forward seek. An older queued seek is a no-op once a newer one exists.
+    private let exactLock = NSLock()
+    private var exactGeneration: UInt64 = 0
+    var onCommand: (@Sendable (String) -> Void)?
     private let wakeup: Wakeup
 
     private static let watchedProperties = [
@@ -93,6 +97,14 @@ public final class MPVEngine: @unchecked Sendable {
 
     public func perform(_ command: TransportCommand) {
         queue.async {
+            switch command {
+            case .seek(let time):
+                self.onCommand?("seek \(Self.timestamp(time))")
+            case .reposition(let time):
+                self.onCommand?("reposition \(Self.timestamp(time))")
+            default:
+                break
+            }
             guard let ctx = self.ctx else {
                 NavDiagnostics.shared.log("mpv-cmd", "perform \(Self.describe(command)) ctx=nil")
                 return
@@ -156,6 +168,31 @@ public final class MPVEngine: @unchecked Sendable {
         }
     }
 
+    /// Absolute exact seek used by paused forward steps.
+    ///
+    /// Not `frame-step`. A held key must not walk forward from mpv's previous picture.
+    /// Repeats keep the latest target. The seek stays in this call's queue slot, so a later
+    /// transport command cannot run and then be overwritten by a deferred seek.
+    public func stepExact(to sourceTime: TimeInterval) {
+        exactLock.lock()
+        exactGeneration &+= 1
+        let generation = exactGeneration
+        exactLock.unlock()
+        queue.async {
+            self.exactLock.lock()
+            let latest = generation == self.exactGeneration
+            self.exactLock.unlock()
+            guard latest else { return }
+            self.seekExactLocked(sourceTime)
+        }
+    }
+
+    /// Runs `body` before any command it enqueues on the engine queue.
+    /// A test uses this so coalesced `stepExact` calls are queued before the first one runs.
+    func enqueueTogether(_ body: () -> Void) {
+        queue.sync(execute: body)
+    }
+
     /// Show the previous frame.
     ///
     /// Not `frame-back-step`. That command seeks (mpv manual: `frame-step -1 seek`)
@@ -167,6 +204,7 @@ public final class MPVEngine: @unchecked Sendable {
     public func stepBack(to sourceTime: TimeInterval) {
         queue.async {
             let stamp = Self.timestamp(sourceTime)
+            self.onCommand?("stepBack \(stamp)")
             guard let ctx = self.ctx else {
                 NavDiagnostics.shared.log("mpv-cmd", "stepBack \(stamp) absolute+exact ctx=nil")
                 return
@@ -191,6 +229,7 @@ public final class MPVEngine: @unchecked Sendable {
     public func play(rate: Double, anchoredAt sourceTime: TimeInterval) {
         queue.async {
             let stamp = Self.timestamp(sourceTime)
+            self.onCommand?("play \(stamp)")
             guard let ctx = self.ctx else {
                 NavDiagnostics.shared.log("mpv-cmd", "play anchored rate=\(rate) seek \(stamp) ctx=nil")
                 return
@@ -280,6 +319,25 @@ public final class MPVEngine: @unchecked Sendable {
 
     fileprivate func requestFrame() {
         queue.async { self.drawIfNeeded() }
+    }
+
+    private func seekExactLocked(_ sourceTime: TimeInterval) {
+        let stamp = Self.timestamp(sourceTime)
+        onCommand?("stepExact \(stamp)")
+        guard let ctx = self.ctx else {
+            NavDiagnostics.shared.log("mpv-cmd", "stepExact \(stamp) absolute+exact ctx=nil")
+            return
+        }
+        NavDiagnostics.shared.markNavigation()
+        logProperties(ctx, "stepExact \(stamp) before")
+        let pauseRC = mpv_shim_set_flag(ctx, "pause", 1)
+        NavDiagnostics.shared.log("mpv-set", "stepExact set_flag pause=1 rc=\(pauseRC)")
+        let syncRC = mpv_shim_set_string(ctx, "video-sync", "audio")
+        NavDiagnostics.shared.log("mpv-set", "stepExact set_string video-sync=audio rc=\(syncRC)")
+        let rc = mpv_shim_command(ctx, "seek", stamp, "absolute+exact", nil)
+        NavDiagnostics.shared.log("mpv-cmd", "stepExact seek \(stamp) absolute+exact rc=\(rc)")
+        logProperties(ctx, "stepExact \(stamp) after-call")
+        schedulePropertyShots("stepExact \(stamp)")
     }
 
     private func stillRunning() -> Bool {
