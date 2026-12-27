@@ -52,7 +52,7 @@ body:
       description: Concrete cases an XCTest can assert without a window when possible.
       placeholder: |
         - source 1.0s, frame 0.033s, Left -> source about 0.967s, still paused
-        - no keyframe before In -> In stays
+        - no keyframe before the In of a cut -> that edge stays
     validations:
       required: true
 
@@ -61,6 +61,6 @@ body:
     attributes:
       label: Constraints / Out of Scope
       description: What must stay the same.
-      placeholder: In still snaps backward. Out still snaps forward. Stream copy stays the default.
+      placeholder: Marks stay on the chosen frame. While Preserve GOPs is off, Cut still extends In backward and Out forward. Stream copy stays the default.
     validations:
       required: false

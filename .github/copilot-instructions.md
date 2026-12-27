@@ -5,7 +5,7 @@ Apple Silicon macOS app that replaces MPEG Streamclip for one job: open MPEG-2, 
 ## Do not
 
 - Pass commands through `/bin/sh -c`. Use a `[String]` argument array.
-- Snap In and Out to the nearest keyframe. In is `.backward`, Out is `.forward`. No keyframe in that direction leaves the mark.
+- Do not snap a mark onto a keyframe when it is set, and do not snap to the nearest keyframe. Marks stay on the chosen frame. While Preserve GOPs is off, only Cut extends In `.backward` and Out `.forward`. No keyframe in that direction leaves that edge.
 - Put playback time back on the mpv source clock. Timeline time skips removed spans.
 - Replace libmpv with AVPlayer.
 - Make stream copy anything but the default. VideoToolbox is a fallback.

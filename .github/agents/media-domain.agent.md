@@ -10,7 +10,7 @@ description: Change probe, keyframes, lossless cuts, and export for MPEG-2, VOB,
 This app edits MPEG-2 program streams, VOB, and MPEG-TS. It does not composite, grade, or smart-render arbitrary GOPs.
 
 - Keyframe times used for marks must be on the same clock as the player. Container `start_time` is not player time until something rebases it.
-- In snaps backward. Out snaps forward. An empty keyframe list leaves the mark where the user put it.
+- Marks stay on the chosen frame. While Preserve GOPs is off, Cut extends In backward and Out forward. An empty keyframe list leaves that edge where the user put it. Do not snap to the nearest keyframe.
 - Export maps video and optional audio. Copy mode is `-ss` before `-i`, then `-t`, one MPEG-TS piece per span, then concat. Concat `inpoint` is not used.
 - Demux writes elementary streams (`video.m2v`, `audio.ac3`). It does not invent `video.mp4`.
 - A plan that would overwrite a source throws. Batch output is `name.cut.ext` beside the source.

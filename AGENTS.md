@@ -30,7 +30,7 @@ Read this before the first change. Product history is in [docs/HANDOFF.md](docs/
 - Types that cross actor boundaries are `Sendable`.
 - Use copy helpers (e.g. `MediaAsset.replacingKeyframes(_:)`) instead of re-calling multi-field initializers that can silently reset defaulted properties.
 - Stream copy (`-c copy`) is the default. VideoToolbox is a fallback only. No forced conversion.
-- In snaps `.backward`. Out snaps `.forward`. No keyframe in that direction leaves the mark. Do not snap to the nearest keyframe.
+- Marks stay on the chosen frame. While Preserve GOPs is off, Cut extends In backward and Out forward to a keyframe. No keyframe in that direction leaves that edge. Do not snap to the nearest keyframe.
 - Timeline time is the concatenation of kept spans. `PlayerModel.time` is timeline time, not the mpv source clock. Removed spans are not part of the timeline.
 - Do not replace the player with AVPlayer.
 - Bundled arm64 `ffmpeg` / `ffprobe` live in `App/Resources/bin/` (gitignored). `ToolLocator` checks the bundle, then Homebrew, then `/usr/local/bin`. `/usr/bin` is a last resort.
