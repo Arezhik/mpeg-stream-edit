@@ -34,10 +34,19 @@ typedef struct mpv_event_property {
 } mpv_event_property;
 
 enum {
+    SHIM_FORMAT_STRING = 1,
     SHIM_FORMAT_FLAG = 3,
     SHIM_FORMAT_INT64 = 4,
     SHIM_FORMAT_DOUBLE = 5
 };
+
+/* client.h mpv_event_log_message. Only the leading pointers are read. */
+typedef struct mpv_event_log_message {
+    const char *prefix;
+    const char *level;
+    const char *text;
+    int log_level;
+} mpv_event_log_message;
 
 static void *lib;
 static char open_error[1024];
@@ -57,6 +66,12 @@ static uint64_t (*p_render_update)(void *);
 static int (*p_render)(void *, mpv_render_param *);
 static void (*p_render_report_swap)(void *);
 static void (*p_render_free)(void *);
+static int (*p_request_log_messages)(void *, const char *);
+static void (*p_free)(void *);
+
+static char last_log_prefix[128];
+static char last_log_level[32];
+static char last_log_text[2048];
 
 static void copy_text(char *dst, int cap, const char *src) {
     int i = 0;
@@ -103,6 +118,9 @@ int mpv_shim_open(const char *path) {
     LOAD(p_render_report_swap, "mpv_render_context_report_swap");
     LOAD(p_render_free, "mpv_render_context_free");
 #undef LOAD
+    /* Optional. Playback still works if a build has no log or free symbol. */
+    p_request_log_messages = dlsym(lib, "mpv_request_log_messages");
+    p_free = dlsym(lib, "mpv_free");
     return 0;
 }
 
@@ -143,6 +161,30 @@ int mpv_shim_command(void *ctx, const char *a0, const char *a1, const char *a2, 
     return p_command(ctx, args);
 }
 
+int mpv_shim_set_property_string(void *ctx, const char *name, const char *value) {
+    if (!ctx || !name || !p_set_property_string) return -1;
+    return p_set_property_string(ctx, name, value ? value : "");
+}
+
+int mpv_shim_get_property_string(void *ctx, const char *name, char *out, int out_size) {
+    if (out && out_size > 0) out[0] = 0;
+    if (!ctx || !name || !out || out_size <= 0 || !p_get_property || !p_free) return -1;
+    char *value = NULL;
+    int rc = p_get_property(ctx, name, SHIM_FORMAT_STRING, &value);
+    if (rc == 0 && value) copy_text(out, out_size, value);
+    if (value) p_free(value);
+    return rc;
+}
+
+int mpv_shim_request_log_messages(void *ctx, const char *min_level) {
+    if (!ctx || !p_request_log_messages) return -1;
+    return p_request_log_messages(ctx, min_level && min_level[0] ? min_level : "v");
+}
+
+const char *mpv_shim_last_log_prefix(void) { return last_log_prefix; }
+const char *mpv_shim_last_log_level(void) { return last_log_level; }
+const char *mpv_shim_last_log_text(void) { return last_log_text; }
+
 static int get_double(void *ctx, const char *name, double *out) {
     return p_get_property(ctx, name, SHIM_FORMAT_DOUBLE, out);
 }
@@ -167,12 +209,25 @@ int mpv_shim_snapshot_get(void *ctx, mpv_shim_snapshot *out) {
 }
 
 int mpv_shim_poll(void *ctx, double timeout, mpv_shim_event *out) {
+    /* timeout 0 returns immediately. 0 means the queue is empty so the caller
+       can stop draining. 1 is one event. Negative means the core is missing. */
+    if (!ctx || !out || !p_wait_event) return -1;
     mpv_event *ev = p_wait_event(ctx, timeout);
     memset(out, 0, sizeof *out);
     out->end_reason = -1;
+    last_log_prefix[0] = 0;
+    last_log_level[0] = 0;
+    last_log_text[0] = 0;
     if (!ev || ev->event_id == 0) return 0;
     out->event_id = ev->event_id;
     out->error = ev->error;
+    /* MPV_EVENT_LOG_MESSAGE = 2. Copy out before the next wait_event. */
+    if (ev->event_id == 2 && ev->data) {
+        mpv_event_log_message *msg = ev->data;
+        copy_text(last_log_prefix, (int)sizeof last_log_prefix, msg->prefix);
+        copy_text(last_log_level, (int)sizeof last_log_level, msg->level);
+        copy_text(last_log_text, (int)sizeof last_log_text, msg->text);
+    }
     if (ev->event_id == 22 && ev->data) {
         mpv_event_property *prop = ev->data;
         copy_text(out->name, (int)sizeof out->name, prop->name);
@@ -182,6 +237,7 @@ int mpv_shim_poll(void *ctx, double timeout, mpv_shim_event *out) {
         out->end_reason = fields[0];
         out->error = fields[1];
     }
+    /* MPV_EVENT_SEEK = 20 and MPV_EVENT_PLAYBACK_RESTART = 21 pass through event_id. */
     return 1;
 }
 

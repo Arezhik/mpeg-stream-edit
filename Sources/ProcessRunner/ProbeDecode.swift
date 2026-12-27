@@ -174,4 +174,74 @@ enum ProbeDecode {
         if let number = value as? Int { return number }
         return nil
     }
+
+    struct ProbeFormatFacts: Equatable, Sendable {
+        var formatName: String?
+        var formatStartTime: TimeInterval?
+        var formatDuration: TimeInterval?
+        var videoStartTime: TimeInterval?
+        var rFrameRate: String?
+        var avgFrameRate: String?
+        var videoCodec: String?
+        var videoFrameRate: Double?
+    }
+
+    struct KeyframeClockFacts: Equatable, Sendable {
+        var ptsPresent: Bool
+        var dtsPresent: Bool
+    }
+
+    /// Container and first video stream fields used only by the navigation log.
+    static func formatFacts(fromJSON json: String) -> ProbeFormatFacts {
+        guard let data = json.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return ProbeFormatFacts()
+        }
+        let format = root["format"] as? [String: Any]
+        let streams = root["streams"] as? [[String: Any]] ?? []
+        let video = streams.first { ($0["codec_type"] as? String) == "video" }
+        let rRate = video?["r_frame_rate"] as? String
+        let avgRate = video?["avg_frame_rate"] as? String
+        return ProbeFormatFacts(
+            formatName: format?["format_name"] as? String,
+            formatStartTime: seconds(format?["start_time"]),
+            formatDuration: seconds(format?["duration"]),
+            videoStartTime: seconds(video?["start_time"]),
+            rFrameRate: rRate,
+            avgFrameRate: avgRate,
+            videoCodec: video?["codec_name"] as? String,
+            videoFrameRate: frameRate(r: rRate, avg: avgRate)
+        )
+    }
+
+    /// Whether a packet dump contained finite `pts_time` and `pkt_dts_time`.
+    /// A two-column `time,flags` row counts as PTS only. The third column is DTS.
+    static func keyframeClockFacts(from output: String) -> KeyframeClockFacts {
+        var ptsPresent = false
+        var dtsPresent = false
+        for line in output.split(whereSeparator: \.isNewline) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty { continue }
+            let separator: Character? = trimmed.contains(",") ? "," : (trimmed.contains("|") ? "|" : nil)
+            guard let separator else { continue }
+            let parts = trimmed.split(separator: separator, omittingEmptySubsequences: false).map {
+                $0.trimmingCharacters(in: .whitespaces)
+            }
+            if parts.count >= 3 {
+                if finiteTime(parts[0]) != nil { ptsPresent = true }
+                if finiteTime(parts[1]) != nil { dtsPresent = true }
+            } else if parts.count == 2 {
+                if finiteTime(parts[0]) != nil { ptsPresent = true }
+            }
+        }
+        return KeyframeClockFacts(ptsPresent: ptsPresent, dtsPresent: dtsPresent)
+    }
+
+    /// The `format.start_time` subtracted by `rebasedKeyframeTimes`, or 0 when that function leaves the index alone.
+    static func appliedRebaseOffset(raw: [TimeInterval], startTime: TimeInterval?) -> TimeInterval {
+        guard let start = startTime, start.isFinite, start > 0.001 else { return 0 }
+        guard let first = raw.first, first.isFinite else { return 0 }
+        if first + 0.05 < start { return 0 }
+        return start
+    }
 }
