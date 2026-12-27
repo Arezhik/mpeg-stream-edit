@@ -33,7 +33,9 @@ public final class PlayerModel {
 
     /// How long `.loading` may last before it becomes `.error`.
     public var loadTimeout: TimeInterval = LoadSignals.defaultTimeout
-    public var frameHandler: (@MainActor (FrameBuffer) -> Void)?
+    public var frameHandler: (@MainActor (FrameBuffer) -> Void)? {
+        didSet { replayRetainedFrame() }
+    }
 
     public var keyframeTimes: [TimeInterval] {
         keyframeCache.times(sourceURL: openedURL, keyframes: asset?.keyframes ?? [], timeline: timeline)
@@ -54,6 +56,12 @@ public final class PlayerModel {
     private var awaitingFile = false
     private var pendingSourceTime: TimeInterval?
     private var pendingPause = false
+    /// Last player window closed. An in-flight load must not start playback.
+    /// The next play clears it so a reopened window can play.
+    private var windowCloseHold = false
+    private var windowLifecycle = PlayerWindowLifecycle()
+    /// Last picture drawn. A new player window replays it after a close.
+    private var lastPresentedFrame: FrameBuffer?
     private var jumpTarget: TimelinePoint?
     private var jumpMisses = 0
     private var playheadHold: StepHold?
@@ -139,6 +147,9 @@ public final class PlayerModel {
             return
         }
         sawFrame = false
+        if !PlayerFrameRestore(hasFrame: lastPresentedFrame != nil).afterOpeningFile().hasFrame {
+            lastPresentedFrame = nil
+        }
         showDamageBanner = false
         statusDetail = nil
         phase = .loading
@@ -227,6 +238,10 @@ public final class PlayerModel {
             scrubbing = false
             playheadHold = nil
             pinnedFrameTimeline = nil
+            if windowCloseHold {
+                windowCloseHold = false
+                pendingPause = false
+            }
             let displayed = cachedDisplaySource
             cancelGOPFill(purge: false, reason: "play")
             if resumeAnchored {
@@ -411,6 +426,80 @@ public final class PlayerModel {
         exportRequest += 1
     }
 
+    /// A player or batch window appeared. Batch does not count as a player surface.
+    func noteWindowOpened(_ kind: PlayerWindowKind) {
+        windowLifecycle.opened(kind)
+    }
+
+    /// `NSWindow.willCloseNotification`. Pauses only when the last player window closes.
+    func noteWindowClosed(_ kind: PlayerWindowKind) {
+        guard windowLifecycle.shouldPausePlayback(afterClosing: kind, reason: .windowClosed) else { return }
+        pauseForWindowClose()
+    }
+
+    /// The player view left its window without a close. Does not pause.
+    func noteWindowDetached() {
+        _ = windowLifecycle.shouldPausePlayback(afterClosing: .player, reason: .viewDetached)
+    }
+
+    /// Idempotent. Zeroes the shuttle, cancels a pending scrub or decode, and pauses mpv.
+    /// Keeps the file, marks, cuts, engine, and timeline position. `deinit` still shuts mpv down.
+    func pauseForWindowClose() {
+        let incoming = PlayerWindowCloseEffect(
+            rate: shuttleRate,
+            time: time,
+            scrubbing: scrubbing || scrubArmed || scrubTarget != nil,
+            resumesLoad: pendingSourceTime != nil && !pendingPause
+        )
+        let effect = incoming.paused()
+        scrubGeneration += 1
+        scrubbing = effect.scrubbing
+        scrubArmed = false
+        scrubTarget = nil
+        scrubGesture.end()
+        jumpTarget = nil
+        jumpMisses = 0
+        cancelGOPFill(purge: false, reason: "window-close")
+        windowCloseHold = true
+        pendingPause = incoming.pausesPendingLoad
+        _ = clock.handle(.k)
+        shuttleRate = effect.rate
+        if time != effect.time {
+            time = effect.time
+        }
+        engine.perform(.pause)
+    }
+
+    /// Test seam. Opens no file and does not touch mpv. Window-close tests need a known position.
+    func testingSetPlayback(time: TimeInterval, rate: Double) {
+        self.time = time
+        clock.time = time
+        clock.resume(rate: rate)
+        shuttleRate = rate
+    }
+
+    /// Test seam. Arms a load that would reposition into playback.
+    func testingArmResumingLoad(at sourceTime: TimeInterval) {
+        pendingSourceTime = sourceTime
+        pendingPause = false
+    }
+
+    /// Test seam. True when the next file-loaded snapshot seeks paused.
+    var testingPendingLoadPauses: Bool {
+        pendingPause
+    }
+
+    /// Test seam. Remembers a picture so a later player view can replay it. Does not call mpv.
+    func testingRetainDisplayedFrame() {
+        lastPresentedFrame = FrameBuffer(pixels: Data([1, 2, 3, 4]), width: 1, height: 1, stride: 4)
+    }
+
+    func replayRetainedFrame() {
+        let restore = PlayerFrameRestore(hasFrame: lastPresentedFrame != nil && frameHandler != nil)
+        guard restore.shouldReplay(onAttach: .player), let frame = lastPresentedFrame else { return }
+        frameHandler?(frame)
+    }
+
     func editSnapshot() -> EditSnapshot? {
         guard phase == .ready, timeline.duration > 0 else { return nil }
         return EditSnapshot(timeline: timeline, streams: asset?.streams ?? [])
@@ -478,6 +567,11 @@ public final class PlayerModel {
         sawFrame = true
         applyLoad(.framePresented)
         if shuttleRate == 0, cachedDisplaySource != nil { return }
+        publishFrame(frame)
+    }
+
+    private func publishFrame(_ frame: FrameBuffer) {
+        lastPresentedFrame = frame
         frameHandler?(frame)
     }
 
@@ -1006,7 +1100,7 @@ public final class PlayerModel {
         pinnedFrameTimeline = point.timelineTime
         playheadHold = nil
         jumpTarget = nil
-        frameHandler?(cachedFrame.buffer)
+        publishFrame(cachedFrame.buffer)
         let prefetch = gopCache.needsPrefetch(at: cachedFrame.sourceTime, direction: direction, fps: fps)
         NavDiagnostics.shared.log(
             "gop-cache",
