@@ -1,3 +1,28 @@
+import Foundation
+
+/// Editing-strip geometry. Mark In, Mark Out, and Cut stay in one cluster with no
+/// expanding spacer, so a full-width frame centers them. Captions are a trailing
+/// overlay and do not join that cluster. The inset matches the transport row.
+public enum EditStripLayout: Sendable {
+    /// Points of horizontal inset, same as the transport row.
+    public static let horizontalPadding: Double = 12
+
+    /// Captions sit on this edge, outside the centered mark cluster.
+    public static let captionsEdge: CaptionsEdge = .trailingOverlay
+
+    public enum CaptionsEdge: String, Equatable, Sendable {
+        case trailingOverlay
+
+        /// True only when captions are inside the mark cluster and would pull it off center.
+        public var joinsMarkCluster: Bool {
+            switch self {
+            case .trailingOverlay:
+                return false
+            }
+        }
+    }
+}
+
 #if os(macOS)
 import AppKit
 import Metal
@@ -140,6 +165,21 @@ public struct PlayerScreen: View {
     }
 
     private var editStrip: some View {
+        // No Spacer in the cluster: the full-width frame centers Mark In / Mark Out / Cut.
+        // Captions are a trailing overlay so they do not pull that cluster to the leading edge.
+        markCluster
+            .frame(maxWidth: .infinity, minHeight: 36, maxHeight: 36)
+            .overlay(alignment: .trailing) {
+                if EditStripLayout.captionsEdge == .trailingOverlay {
+                    captionsToggle
+                }
+            }
+            .padding(.horizontal, CGFloat(EditStripLayout.horizontalPadding))
+            .background(Color(nsColor: .windowBackgroundColor))
+            .overlay(alignment: .top) { Divider() }
+    }
+
+    private var markCluster: some View {
         HStack(spacing: 6) {
             HStack(spacing: 4) {
                 Button(action: { model.setInAtPlayhead() }) {
@@ -172,12 +212,7 @@ public struct PlayerScreen: View {
             .help(EditControlsState.cutHelp(canMark: model.canMark, canCut: model.canCut))
             .accessibilityLabel("Cut")
             .accessibilityIdentifier("mpegStreamEdit.editStrip.cut")
-            Spacer(minLength: 8)
-            captionsToggle
         }
-        .frame(maxWidth: .infinity, minHeight: 36, maxHeight: 36)
-        .background(Color(nsColor: .windowBackgroundColor))
-        .overlay(alignment: .top) { Divider() }
     }
 
     private var captionsToggle: some View {
