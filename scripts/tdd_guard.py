@@ -19,8 +19,14 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-FAIL_CASE = re.compile(r"Test Case '-\[(.+?)\]' failed")
-EXECUTED = re.compile(r"Executed (\d+) tests?, with (\d+) failures?")
+# Linux swift test prints "Test Case 'Type.method' failed".
+# Apple's runner prints "Test Case '-[Type method]' failed".
+FAIL_CASE = re.compile(r"Test Case '(?:-\[(.+?)\]|(.+?))' failed")
+# The bundle summary is last. A skipped test inserts "N tests skipped and"
+# before the failure count, which the per-suite lines do not.
+EXECUTED = re.compile(
+    r"Executed (\d+) tests?, with (?:(\d+) tests? skipped and )?(\d+) failures?"
+)
 FD_TO_FD = re.compile(r"\d*>&+\d*")
 FILE_WRITE = re.compile(r">>|(?<![&\d])>|tee\b|sed\s+-[^;&|\n]*\bi|perl\s+-[^;&|\n]*\bi")
 SOURCE_TOKEN = re.compile(r"(?:mpeg-stream-edit/)?Sources/[^\s'\"|;]+?\.swift")
@@ -90,11 +96,13 @@ def write_state(root: Path, state: dict) -> None:
 
 
 def parse_xctest(text: str) -> dict | None:
-    match = EXECUTED.search(text)
-    if not match:
+    matches = list(EXECUTED.finditer(text))
+    if not matches:
         return None
-    failed = int(match.group(2))
-    names = FAIL_CASE.findall(text)
+    # The first suite can pass while a later one fails. The last summary is the run.
+    match = matches[-1]
+    failed = int(match.group(3))
+    names = [left or right for left, right in FAIL_CASE.findall(text)]
     if failed and not names:
         names = [f"(unnamed:{failed})"]
     return {"total": int(match.group(1)), "failed": failed, "names": names}

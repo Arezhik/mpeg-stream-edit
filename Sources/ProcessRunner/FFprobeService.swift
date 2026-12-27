@@ -117,7 +117,8 @@ public struct FFprobeService: Sendable {
             duration: asset.duration,
             bitrate: asset.bitrate,
             streams: asset.streams,
-            keyframes: keyframes
+            keyframes: keyframes,
+            isInterlaced: asset.isInterlaced
         )
         let diagnostics = ProbeDiagnostics(
             formatName: facts.formatName ?? asset.formatName,

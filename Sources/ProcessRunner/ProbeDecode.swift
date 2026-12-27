@@ -29,14 +29,26 @@ enum ProbeDecode {
                 sampleRate: intValue(stream["sample_rate"])
             )
         }
+        let fieldOrder = streamsJSON.first { ($0["codec_type"] as? String) == "video" }?["field_order"] as? String
         return MediaAsset(
             url: url,
             formatName: format?["format_name"] as? String,
             duration: seconds(format?["duration"]),
             bitrate: int64(format?["bit_rate"]),
             streams: streams,
-            keyframes: []
+            keyframes: [],
+            isInterlaced: isInterlaced(fieldOrder: fieldOrder)
         )
+    }
+
+    /// Interlaced when ffprobe reports a field order. Progressive, unknown, and absent stay false.
+    static func isInterlaced(fieldOrder: String?) -> Bool {
+        switch fieldOrder?.trimmingCharacters(in: .whitespacesAndNewlines) {
+        case "tt", "bb", "tb", "bt":
+            return true
+        default:
+            return false
+        }
     }
 
     /// `format.start_time` from an ffprobe `-show_format` JSON document.
