@@ -251,20 +251,48 @@ private struct PlayerMetalRepresentable: NSViewRepresentable {
     func makeNSView(context: Context) -> MetalVideoView {
         let view = MetalVideoView()
         view.model = model
-        model.frameHandler = { [weak view] frame in view?.draw(frame) }
-        context.coordinator.install(model: model, view: view)
+        connectFrames(model: model, view: view)
+        bindWindow(view, context: context)
         return view
     }
 
     func updateNSView(_ view: MetalVideoView, context: Context) {
         view.model = model
         view.aspect = CGFloat(model.displayAspect)
-        context.coordinator.install(model: model, view: view)
+        connectFrames(model: model, view: view)
+        bindWindow(view, context: context)
     }
 
     static func dismantleNSView(_ nsView: MetalVideoView, coordinator: KeyMonitor) {
-        nsView.model?.frameHandler = nil
+        LiveVideoViews.remove(nsView)
+        nsView.onWindowChange = nil
         coordinator.stop()
+        if LiveVideoViews.isEmpty {
+            nsView.model?.frameHandler = nil
+        }
+        nsView.model = nil
+    }
+
+    /// One handler draws every live player view. A new view replays the retained frame.
+    private func connectFrames(model: PlayerModel, view: MetalVideoView) {
+        let inserted = LiveVideoViews.insert(view)
+        if model.frameHandler == nil {
+            model.frameHandler = { LiveVideoViews.draw($0) }
+        } else if inserted {
+            model.replayRetainedFrame()
+        }
+    }
+
+    private func bindWindow(_ view: MetalVideoView, context: Context) {
+        let coordinator = context.coordinator
+        let model = model
+        view.onWindowChange = { [weak view, weak coordinator, weak model] in
+            MainActor.assumeIsolated {
+                guard let view, let coordinator, let model else { return }
+                coordinator.install(model: model, view: view)
+            }
+        }
+        coordinator.install(model: model, view: view)
     }
 
     func makeCoordinator() -> KeyMonitor { KeyMonitor() }
@@ -347,9 +375,11 @@ private final class KeyTarget: @unchecked Sendable {
 private final class KeyMonitor {
     private var token: Any?
     private let target = KeyTarget()
+    private let closeWatch = CloseWatch()
 
     func install(model: PlayerModel, view: NSView) {
         target.bind(model: model, view: view)
+        closeWatch.sync(window: view.window, model: model)
         guard token == nil else { return }
         let target = target
         token = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
@@ -365,6 +395,7 @@ private final class KeyMonitor {
     }
 
     func stop() {
+        closeWatch.dismantle()
         if let token {
             NSEvent.removeMonitor(token)
             self.token = nil
@@ -372,15 +403,117 @@ private final class KeyMonitor {
     }
 }
 
+/// Observes the player view's own window. Does not replace SwiftUI's window delegate.
+private final class CloseWatch: @unchecked Sendable {
+    nonisolated(unsafe) private weak var model: PlayerModel?
+    nonisolated(unsafe) private var observer: NSObjectProtocol?
+    nonisolated(unsafe) private weak var window: NSWindow?
+    nonisolated(unsafe) private var tracking = false
+
+    @MainActor
+    func sync(window: NSWindow?, model: PlayerModel) {
+        self.model = model
+        guard let window else {
+            // Keep the observer. willClose can arrive after the view's window is nil.
+            return
+        }
+        if self.window === window, observer != nil, tracking {
+            return
+        }
+        if tracking {
+            tracking = false
+            removeObserver()
+            model.noteWindowDetached()
+        } else {
+            removeObserver()
+        }
+        self.window = window
+        tracking = true
+        model.noteWindowOpened(.player)
+        observer = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification,
+            object: window,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.receiveWillClose()
+            }
+        }
+    }
+
+    /// Posted for a real close. Minimize and fullscreen do not post this.
+    @MainActor
+    private func receiveWillClose() {
+        guard tracking else { return }
+        tracking = false
+        removeObserver()
+        window = nil
+        model?.noteWindowClosed(.player)
+    }
+
+    /// View removed without willClose (a rebuild). Does not pause.
+    @MainActor
+    func dismantle() {
+        if tracking {
+            tracking = false
+            model?.noteWindowDetached()
+        }
+        removeObserver()
+        window = nil
+        model = nil
+    }
+
+    private func removeObserver() {
+        if let observer {
+            NotificationCenter.default.removeObserver(observer)
+            self.observer = nil
+        }
+    }
+}
+
+@MainActor
+private enum LiveVideoViews {
+    private static let table = NSHashTable<MetalVideoView>.weakObjects()
+
+    static func insert(_ view: MetalVideoView) -> Bool {
+        if table.contains(view) { return false }
+        table.add(view)
+        return true
+    }
+
+    static func remove(_ view: MetalVideoView) {
+        table.remove(view)
+    }
+
+    static var isEmpty: Bool {
+        table.allObjects.isEmpty
+    }
+
+    static func draw(_ frame: FrameBuffer) {
+        for view in table.allObjects {
+            view.draw(frame)
+        }
+    }
+}
+
 final class MetalVideoView: NSView {
     var model: PlayerModel?
     var aspect: CGFloat = 0
+    var onWindowChange: (() -> Void)?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        onWindowChange?()
+    }
     private var device: MTLDevice?
     private var queue: MTLCommandQueue?
     private var pipeline: MTLRenderPipelineState?
     private var texture: MTLTexture?
     private var textureSize = CGSize.zero
     private let metalLayer = CAMetalLayer()
+    /// Last frame asked for. The layer often has no drawable until layout, so a close/reopen retries there.
+    private var pendingFrame: FrameBuffer?
+    private var frameNeedsDraw = false
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -403,14 +536,23 @@ final class MetalVideoView: NSView {
         let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
         metalLayer.contentsScale = scale
         metalLayer.drawableSize = CGSize(width: bounds.width * scale, height: bounds.height * scale)
+        renderIfPossible()
     }
 
     func draw(_ frame: FrameBuffer) {
+        pendingFrame = frame
+        frameNeedsDraw = true
+        renderIfPossible()
+    }
+
+    /// True when the frame was committed. False when the layer has no drawable yet.
+    private func render(_ frame: FrameBuffer) -> Bool {
         aspect = model?.displayAspect ?? aspect
-        guard let device, let queue, let pipeline,
+        guard bounds.width > 1, bounds.height > 1,
+              let device, let queue, let pipeline,
               let drawable = metalLayer.nextDrawable(),
               let command = queue.makeCommandBuffer(),
-              let encoder = command.makeRenderCommandEncoder(descriptor: pass(drawable)) else { return }
+              let encoder = command.makeRenderCommandEncoder(descriptor: pass(drawable)) else { return false }
         let tex = texture(device: device, frame: frame)
         encoder.setRenderPipelineState(pipeline)
         var verts = vertices(view: drawable.layer.drawableSize, aspect: aspect > 0 ? aspect : CGFloat(frame.width) / CGFloat(max(frame.height, 1)))
@@ -420,6 +562,14 @@ final class MetalVideoView: NSView {
         encoder.endEncoding()
         command.present(drawable)
         command.commit()
+        return true
+    }
+
+    private func renderIfPossible() {
+        guard frameNeedsDraw, let pendingFrame else { return }
+        if render(pendingFrame) {
+            frameNeedsDraw = false
+        }
     }
 
     private func pass(_ drawable: CAMetalDrawable) -> MTLRenderPassDescriptor {
