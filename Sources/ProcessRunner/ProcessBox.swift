@@ -136,6 +136,153 @@ final class ProcessBox: @unchecked Sendable {
         try? stdout.fileHandleForWriting.close()
         try? stderr.fileHandleForWriting.close()
     }
+
+    /// Raw stdout for `bgr0` frames. `run` stays a UTF-8 string with the 8 MB cap.
+    func runBinary(
+        executable: URL,
+        arguments: [String],
+        stdoutLimit: Int,
+        stderrLimit: Int
+    ) async throws -> BinaryProcessOutput {
+        try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    let output = try self.runBinaryBlocking(
+                        executable: executable,
+                        arguments: arguments,
+                        stdoutLimit: stdoutLimit,
+                        stderrLimit: stderrLimit
+                    )
+                    continuation.resume(returning: output)
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    private func runBinaryBlocking(
+        executable: URL,
+        arguments: [String],
+        stdoutLimit: Int,
+        stderrLimit: Int
+    ) throws -> BinaryProcessOutput {
+        let process = Process()
+        process.executableURL = executable
+        process.arguments = arguments
+        let stdout = Pipe()
+        let stderr = Pipe()
+        process.standardOutput = stdout
+        process.standardError = stderr
+        process.standardInput = FileHandle.nullDevice
+
+        let stdoutDrain = BinaryDrain(handle: stdout.fileHandleForReading, limit: stdoutLimit)
+        let stderrDrain = BinaryDrain(handle: stderr.fileHandleForReading, limit: stderrLimit)
+        let group = DispatchGroup()
+        group.enter()
+        group.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            stdoutDrain.readToEnd()
+            group.leave()
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            stderrDrain.readToEnd()
+            group.leave()
+        }
+
+        lock.lock()
+        self.process = process
+        let alreadyCancelled = cancelRequested
+        lock.unlock()
+
+        do {
+            try process.run()
+        } catch {
+            closeWriteEnds(stdout: stdout, stderr: stderr)
+            group.wait()
+            throw error
+        }
+        if alreadyCancelled {
+            stop(process)
+        }
+        group.wait()
+        process.waitUntilExit()
+        lock.lock()
+        killItem?.cancel()
+        killItem = nil
+        runningPID = nil
+        self.process = nil
+        lock.unlock()
+        let stderrText = String(data: stderrDrain.data, encoding: .utf8) ?? ""
+        return BinaryProcessOutput(
+            status: process.terminationStatus,
+            stdout: stdoutDrain.data,
+            stderr: stderrText,
+            stdoutTruncated: stdoutDrain.truncated,
+            stderrTruncated: stderrDrain.truncated
+        )
+    }
+}
+
+struct BinaryProcessOutput: Equatable, Sendable {
+    var status: Int32
+    var stdout: Data
+    var stderr: String
+    var stdoutTruncated: Bool
+    var stderrTruncated: Bool
+}
+
+/// Byte drain. Does not decode UTF-8, so `bgr0` planes stay intact.
+private final class BinaryDrain: @unchecked Sendable {
+    let handle: FileHandle
+    let limit: Int
+    private let lock = NSLock()
+    private var storage = Data()
+    private var didTruncate = false
+
+    var data: Data {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
+    }
+
+    var truncated: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return didTruncate
+    }
+
+    init(handle: FileHandle, limit: Int) {
+        self.handle = handle
+        self.limit = limit
+    }
+
+    func readToEnd() {
+        var kept = 0
+        while true {
+            let chunk = handle.readData(ofLength: 1 << 20)
+            if chunk.isEmpty { break }
+            if kept < limit {
+                let room = limit - kept
+                if chunk.count > room {
+                    lock.lock()
+                    storage.append(chunk.prefix(room))
+                    didTruncate = true
+                    lock.unlock()
+                    kept = limit
+                } else {
+                    lock.lock()
+                    storage.append(chunk)
+                    lock.unlock()
+                    kept += chunk.count
+                }
+            } else {
+                lock.lock()
+                didTruncate = true
+                lock.unlock()
+            }
+        }
+    }
 }
 
 private final class PipeDrain: @unchecked Sendable {

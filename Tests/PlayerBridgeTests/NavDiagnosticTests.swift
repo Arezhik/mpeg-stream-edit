@@ -167,6 +167,20 @@ private enum NavMatrix {
             print("gop-raw-adjusted\tskipped\t\t\tno-keyframe")
         }
 
+        let video = report.asset.streams.first { $0.codecType == "video" }
+        await runPausedGOPCache(
+            file: file,
+            fps: fps,
+            duration: duration,
+            keyframes: diag.rebasedKeyframes,
+            demuxerStart: demuxerStart,
+            interlaced: report.asset.isInterlaced,
+            playhead: settled,
+            width: video?.width ?? 0,
+            height: video?.height ?? 0,
+            keep: keep
+        )
+
         keep("")
         keep("summary")
         for row in table { keep(row) }
@@ -179,6 +193,115 @@ private enum NavMatrix {
         } catch {
             XCTFail("could not write \(url.path): \(error)")
         }
+    }
+
+    /// Paused GOP cache: 15 steps each way, edge prefetch, and the play-handoff source time.
+    /// Skipped with the rest of this type unless `MPV_DIAG_FILE` is set.
+    private static func runPausedGOPCache(
+        file: String,
+        fps: Double,
+        duration: TimeInterval,
+        keyframes: [TimeInterval],
+        demuxerStart: TimeInterval,
+        interlaced: Bool,
+        playhead: TimeInterval,
+        width: Int,
+        height: Int,
+        keep: (String) -> Void
+    ) async {
+        guard width > 1, height > 1 else {
+            keep("gop-cache skipped: probe has no video size")
+            print("gop-cache skipped: probe has no video size")
+            return
+        }
+        guard let tools = ToolLocator.locate(
+            resourceDirectory: Bundle.main.resourceURL,
+            exists: { FileManager.default.isExecutableFile(atPath: $0) }
+        ) else {
+            keep("gop-cache skipped: ffmpeg was not found")
+            print("gop-cache skipped: ffmpeg was not found")
+            return
+        }
+        let rate = fps > 1 ? fps : 30
+        let frame = 1.0 / rate
+        let window = GOPFrameCache.windowBounds(
+            around: playhead,
+            keyframes: keyframes,
+            fps: rate,
+            duration: max(duration, playhead + frame)
+        )
+        keep("gop-cache window=\(stamp(window.lowerBound))...\(stamp(window.upperBound)) interlaced=\(interlaced) demuxer-start=\(stamp(demuxerStart))")
+        print("gop-cache window=\(stamp(window.lowerBound))...\(stamp(window.upperBound))")
+        let decoder = GOPFrameDecoder(executable: tools.ffmpeg)
+        let decoded: [RawVideoFrame]
+        do {
+            decoded = try await decoder.decode(
+                filePath: file,
+                windowStart: window.lowerBound,
+                windowEnd: window.upperBound,
+                fps: rate,
+                width: width,
+                height: height,
+                isInterlaced: interlaced,
+                demuxerStartTime: demuxerStart > 0.001 ? demuxerStart : 0
+            )
+        } catch {
+            keep("gop-cache decode-error \(error)")
+            print("gop-cache decode-error \(error)")
+            return
+        }
+        var cache = GOPFrameCache()
+        let generation = cache.generation
+        for raw in decoded {
+            let buffer = FrameBuffer(pixels: raw.pixels, width: raw.width, height: raw.height, stride: raw.stride)
+            _ = cache.insert(CachedVideoFrame(sourceTime: raw.sourceTime, buffer: buffer), generation: generation)
+        }
+        let timeline = ProjectTimeline.whole(url: URL(fileURLWithPath: file), duration: max(duration, 0.1))
+        var time = min(playhead, timeline.duration)
+        var displayed: TimeInterval?
+        var hits = 0
+        var misses = 0
+        var prefetches = 0
+        func step(_ direction: PausedStepDirection, label: String) {
+            let result = PausedStepNavigator.step(
+                timeline: timeline,
+                timelineTime: time,
+                direction: direction,
+                fps: rate,
+                cache: &cache,
+                keyframes: keyframes,
+                sourceDuration: max(duration, timeline.duration)
+            )
+            switch result {
+            case .hit(let cachedFrame, let point):
+                hits += 1
+                time = point.timelineTime
+                displayed = cachedFrame.sourceTime
+                let prefetch = cache.needsPrefetch(at: cachedFrame.sourceTime, direction: direction, fps: rate)
+                if prefetch { prefetches += 1 }
+                let line = "gop-cache \(label) hit source=\(stamp(cachedFrame.sourceTime)) timeline=\(stamp(point.timelineTime)) prefetch=\(prefetch)"
+                keep(line)
+                print(line)
+            case .miss(let target, let prefetchWindow):
+                misses += 1
+                time = target.timelineTime
+                displayed = target.sourceTime
+                let line = "gop-cache \(label) miss source=\(stamp(target.sourceTime)) window=\(stamp(prefetchWindow.lowerBound))...\(stamp(prefetchWindow.upperBound)) fallback=mpv"
+                keep(line)
+                print(line)
+            case nil:
+                let line = "gop-cache \(label) stayed timeline=\(stamp(time))"
+                keep(line)
+                print(line)
+            }
+        }
+        for index in 1...15 { step(.backward, label: "left-\(index)") }
+        for index in 1...15 { step(.forward, label: "right-\(index)") }
+        let handoff = displayed ?? playhead
+        let summary = "gop-cache summary hits=\(hits) misses=\(misses) prefetches=\(prefetches) play-handoff-source=\(stamp(handoff))"
+        keep(summary)
+        print(summary)
+        NavDiagnostics.shared.log("gop-cache", summary)
     }
 
     private static func parkedOrigin(duration: TimeInterval) -> TimeInterval {

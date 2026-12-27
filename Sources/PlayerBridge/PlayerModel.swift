@@ -69,6 +69,11 @@ public final class PlayerModel {
     private var pinnedFrameTimeline: TimeInterval?
     /// `stepBack` leaves mpv on `video-sync=desync`. Play must seek here first.
     private var resumeAnchored = false
+    /// Paused Left/Right frames. Playback and scrubbing stay on mpv.
+    private var gopCache = GOPFrameCache()
+    /// Source time of the cached frame on screen. Polls stay put until play or scrub.
+    private var cachedDisplaySource: TimeInterval?
+    nonisolated private let gopSession = GOPFillSession()
     private var scrubbing = false
     private var scrubTarget: TimeInterval?
     private var scrubArmed = false
@@ -90,6 +95,7 @@ public final class PlayerModel {
     }
 
     deinit {
+        gopSession.cancel()
         probeGate.cancel()
         engine.shutdown()
     }
@@ -125,6 +131,7 @@ public final class PlayerModel {
 
     public func open(url: URL) {
         loadGeneration += 1
+        cancelGOPFill(purge: true, reason: "open")
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), !isDirectory.boolValue else {
             phase = .missing
@@ -211,21 +218,35 @@ public final class PlayerModel {
         shuttleRate = clock.rate
         switch command {
         case .seek(let timelineTime):
+            cachedDisplaySource = nil
             seek(timeline: timelineTime, pausing: true)
+            if shuttleRate == 0 {
+                scheduleGOPFill(reason: "seek", debounce: true)
+            }
         case .play:
             scrubbing = false
             playheadHold = nil
             pinnedFrameTimeline = nil
+            let displayed = cachedDisplaySource
+            cancelGOPFill(purge: false, reason: "play")
             if resumeAnchored {
                 resumeAnchored = false
-                let source = timeline.point(at: clock.time)?.sourceTime ?? clock.time
+                let source = displayed ?? timeline.point(at: clock.time)?.sourceTime ?? clock.time
+                cachedDisplaySource = nil
                 engine.play(rate: clock.rate, anchoredAt: source)
             } else {
+                cachedDisplaySource = nil
                 engine.perform(command)
             }
         case .pause, .reposition:
             engine.perform(command)
+            if clock.rate == 0 {
+                scheduleGOPFill(reason: "pause", debounce: true)
+            }
         case .frameStep(let frames):
+            if shuttleRate == 0, pausedCacheStep(frames: frames, before: before) {
+                return
+            }
             if frames < 0 {
                 if clock.time >= before {
                     NavDiagnostics.shared.log(
@@ -251,6 +272,7 @@ public final class PlayerModel {
     }
 
     public func stepGOP(forward: Bool) {
+        cachedDisplaySource = nil
         guard phase == .ready || phase == .loading, duration > 0 else { return }
         NavDiagnostics.shared.markNavigation()
         let name = forward ? "Down" : "Up"
@@ -285,6 +307,8 @@ public final class PlayerModel {
     /// Scrub to a timeline time. mpv seeks are coalesced so a drag cannot queue hundreds of exact seeks.
     public func seek(to timelineTime: TimeInterval) {
         guard duration > 0 else { return }
+        cancelGOPFill(purge: false, reason: "scrub")
+        cachedDisplaySource = nil
         scrubGesture.begin(rate: shuttleRate)
         let clamped = min(max(timelineTime, 0), duration)
         clock.duration = duration
@@ -321,6 +345,9 @@ public final class PlayerModel {
         scrubArmed = false
         flushScrub()
         scrubGesture.end()
+        if shuttleRate == 0 {
+            scheduleGOPFill(reason: "scrub-end", debounce: true)
+        }
     }
 
     public func setInAtPlayhead() {
@@ -358,6 +385,7 @@ public final class PlayerModel {
         timeline.remove(from: start, to: end)
         guard timeline != before else { return }
         timelineEdited = true
+        cancelGOPFill(purge: true, reason: "cut")
         inMark = nil
         outMark = nil
         markNote = nil
@@ -449,6 +477,7 @@ public final class PlayerModel {
     fileprivate func present(_ frame: FrameBuffer) {
         sawFrame = true
         applyLoad(.framePresented)
+        if shuttleRate == 0, cachedDisplaySource != nil { return }
         frameHandler?(frame)
     }
 
@@ -492,6 +521,9 @@ public final class PlayerModel {
         noteFrameRate()
         keyframesReconciled = false
         reconcileKeyframesIfNeeded()
+        if shuttleRate == 0, !scrubbing {
+            scheduleGOPFill(reason: "probe", debounce: true)
+        }
     }
 
     private func startProbe(path: String) {
@@ -531,14 +563,7 @@ public final class PlayerModel {
             "reconcile probeStart=\(fmt(trace.formatStartTime)) rebaseOffset=\(fmt(trace.rebaseOffset)) demuxer-start-time=\(fmt(demuxer)) applied=\(aligned.applied) before=[\(Self.head(before))] after=[\(Self.head(after))]"
         )
         guard aligned.applied else { return }
-        asset = MediaAsset(
-            url: current.url,
-            formatName: current.formatName,
-            duration: current.duration,
-            bitrate: current.bitrate,
-            streams: current.streams,
-            keyframes: aligned.times
-        )
+        asset = current.replacingKeyframes(aligned.times)
         probeTrace?.rebasedKeyframes = aligned.times
         keyframeCache = KeyframeTimelineCache()
     }
@@ -613,6 +638,10 @@ public final class PlayerModel {
         }
         guard timeline.duration > 0, let loadedPath, !scrubbing else {
             branch = scrubbing ? "scrubbing" : "not-ready"
+            return
+        }
+        if shuttleRate == 0, cachedDisplaySource != nil {
+            branch = "gop-cache"
             return
         }
         let sourceURL = URL(fileURLWithPath: loadedPath)
@@ -901,6 +930,7 @@ public final class PlayerModel {
         let rate = scrubGesture.resumeRate
         seek(timeline: target, pausing: pauses)
         if !pauses {
+            cancelGOPFill(purge: false, reason: "scrub-play")
             shuttleRate = rate
             clock.resume(rate: rate)
             engine.perform(.play(rate: rate))
@@ -942,9 +972,156 @@ public final class PlayerModel {
         return timeline.snapMark(at: timelineTime, direction: direction, asset: asset, fps: fps)
     }
 
+    /// Cache hit draws immediately. A miss returns false so the existing mpv step runs.
+    private func pausedCacheStep(frames: Int, before: TimeInterval) -> Bool {
+        let direction: PausedStepDirection = frames < 0 ? .backward : .forward
+        var cache = gopCache
+        let result = PausedStepNavigator.step(
+            timeline: timeline,
+            timelineTime: before,
+            direction: direction,
+            fps: fps,
+            cache: &cache,
+            keyframes: asset?.keyframes ?? [],
+            sourceDuration: asset?.duration ?? duration
+        )
+        gopCache = cache
+        guard case .hit(let cachedFrame, let point) = result else {
+            if case .miss(let target, _) = result {
+                NavDiagnostics.shared.log(
+                    "gop-cache",
+                    "miss source=\(fmt(target.sourceTime)) timeline=\(fmt(target.timelineTime)) fallback=mpv"
+                )
+                scheduleGOPFill(around: target.sourceTime, reason: "miss", debounce: false)
+            }
+            return false
+        }
+        clock.time = point.timelineTime
+        time = point.timelineTime
+        clock.duration = timeline.duration
+        activeSegmentID = point.segmentID
+        shuttleRate = 0
+        resumeAnchored = true
+        cachedDisplaySource = cachedFrame.sourceTime
+        pinnedFrameTimeline = point.timelineTime
+        playheadHold = nil
+        jumpTarget = nil
+        frameHandler?(cachedFrame.buffer)
+        let prefetch = gopCache.needsPrefetch(at: cachedFrame.sourceTime, direction: direction, fps: fps)
+        NavDiagnostics.shared.log(
+            "gop-cache",
+            "hit source=\(fmt(cachedFrame.sourceTime)) timeline=\(fmt(point.timelineTime)) prefetch=\(prefetch)"
+        )
+        if prefetch {
+            let span = GOPFrameCache.windowBounds(
+                around: cachedFrame.sourceTime,
+                keyframes: asset?.keyframes ?? [],
+                fps: fps,
+                duration: asset?.duration ?? duration
+            )
+            let frame = 1 / (fps > 1 ? fps : 30)
+            let neighbor = direction == .forward ? span.upperBound + frame : max(0, span.lowerBound - frame)
+            scheduleGOPFill(around: neighbor, reason: "prefetch", debounce: false)
+        }
+        return true
+    }
+
+    private func cancelGOPFill(purge: Bool, reason: String) {
+        let token = gopCache.bumpGeneration()
+        gopSession.cancel()
+        if purge {
+            gopCache.purge()
+            cachedDisplaySource = nil
+        }
+        NavDiagnostics.shared.log("gop-cache", "cancel \(reason) gen=\(token)")
+    }
+
+    private func scheduleGOPFill(around sourceTime: TimeInterval? = nil, reason: String, debounce: Bool) {
+        guard let path = openedPath else { return }
+        let video = asset?.streams.first { $0.codecType == "video" }
+        guard let width = video?.width, let height = video?.height, width > 1, height > 1 else { return }
+        guard let tools = ToolLocator.locate() else { return }
+        let token = gopCache.generation
+        let rate = fps
+        let keyframes = asset?.keyframes ?? []
+        let interlaced = asset?.isInterlaced ?? false
+        let origin = observedDemuxerStart ?? 0
+        let sourceDuration = asset?.duration ?? duration
+        let aroundTime = sourceTime ?? timeline.point(at: time)?.sourceTime ?? time
+        let window = GOPFrameCache.windowBounds(
+            around: aroundTime,
+            keyframes: keyframes,
+            fps: rate,
+            duration: max(sourceDuration, aroundTime)
+        )
+        let executable = tools.ffmpeg
+        NavDiagnostics.shared.log(
+            "gop-cache",
+            "schedule \(reason) \(fmt(window.lowerBound))...\(fmt(window.upperBound)) gen=\(token)"
+        )
+        let task = Task { @MainActor in
+            if debounce {
+                try? await Task.sleep(nanoseconds: 150_000_000)
+            }
+            guard !Task.isCancelled, token == self.gopCache.generation else { return }
+            let decoder = GOPFrameDecoder(executable: executable)
+            let decoded: [RawVideoFrame]
+            do {
+                decoded = try await decoder.decode(
+                    filePath: path,
+                    windowStart: window.lowerBound,
+                    windowEnd: window.upperBound,
+                    fps: rate,
+                    width: width,
+                    height: height,
+                    isInterlaced: interlaced,
+                    demuxerStartTime: origin > 0.001 ? origin : 0
+                )
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, token == self.gopCache.generation else { return }
+                NavDiagnostics.shared.log("gop-cache", "decode-failed \(reason)")
+                return
+            }
+            guard !Task.isCancelled, token == self.gopCache.generation else { return }
+            for raw in decoded {
+                let buffer = FrameBuffer(pixels: raw.pixels, width: raw.width, height: raw.height, stride: raw.stride)
+                _ = self.gopCache.insert(
+                    CachedVideoFrame(sourceTime: raw.sourceTime, buffer: buffer),
+                    generation: token
+                )
+            }
+            NavDiagnostics.shared.log("gop-cache", "filled \(decoded.count) \(reason)")
+        }
+        gopSession.replace(task)
+    }
+
     private static let openTypes: [UTType] = [
         "mpg", "mpeg", "vob", "ts", "m2ts", "m2t", "m2p", "dat", "mp4", "mkv", "mov",
     ].compactMap { UTType(filenameExtension: $0) }
+}
+
+/// Cancels the in-flight paused GOP decode from `deinit` without touching main-actor state.
+private final class GOPFillSession: @unchecked Sendable {
+    private let lock = NSLock()
+    private var task: Task<Void, Never>?
+
+    func replace(_ task: Task<Void, Never>) {
+        lock.lock()
+        let previous = self.task
+        self.task = task
+        lock.unlock()
+        previous?.cancel()
+    }
+
+    func cancel() {
+        lock.lock()
+        let previous = task
+        task = nil
+        lock.unlock()
+        previous?.cancel()
+    }
 }
 
 private final class MainBox: @unchecked Sendable {
