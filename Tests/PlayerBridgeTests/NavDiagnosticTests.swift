@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+import MediaCore
 @testable import PlayerBridge
 import ProcessRunner
 
@@ -106,16 +107,16 @@ private enum NavMatrix {
         }
 
         let into = FrameBackStep.seekSource(frameStart: max(0, settled - frame), frameEnd: settled, fps: fps)
-        trial("a-stepBack", "stepBack absolute+exact \(stamp(into)) video-sync=desync") {
+        trial("a-stepBack", command: "stepBack absolute+exact \(stamp(into)) video-sync=desync") {
             engine.stepBack(to: into)
         }
-        trial("b-relative-1", "seek \(stamp(-frame)) relative+exact") {
+        trial("b-relative-1", command: "seek \(stamp(-frame)) relative+exact") {
             _ = engine.diagnosticCommand(["seek", stamp(-frame), "relative+exact"])
         }
-        trial("b-relative-2", "seek \(stamp(-2 * frame)) relative+exact") {
+        trial("b-relative-2", command: "seek \(stamp(-2 * frame)) relative+exact") {
             _ = engine.diagnosticCommand(["seek", stamp(-2 * frame), "relative+exact"])
         }
-        trial("c-frame-back-step", "frame-back-step") {
+        trial("c-frame-back-step", command: "frame-back-step") {
             _ = engine.diagnosticCommand(["frame-back-step"])
         }
 
@@ -124,7 +125,7 @@ private enum NavMatrix {
         let hwRC = engine.diagnosticSet("hwdec", "no")
         keep("trial d set hwdec=no rc=\(hwRC) previous=\(previousHW)")
         let previousFrame = max(0, settled - frame)
-        trial("d-hwdec-no", "hwdec=no seek \(stamp(previousFrame)) absolute+exact") {
+        trial("d-hwdec-no", command: "hwdec=no seek \(stamp(previousFrame)) absolute+exact") {
             _ = engine.diagnosticCommand(["seek", stamp(previousFrame), "absolute+exact"])
         }
         let restoreRC = engine.diagnosticSet("hwdec", "no")
@@ -140,10 +141,10 @@ private enum NavMatrix {
         }
 
         if let rebased = GOPStep.previous(before: settled, keyframes: diag.rebasedKeyframes) {
-            gopTrial("gop-rebased-stepBack", "stepBack absolute+exact \(stamp(rebased)) video-sync=desync hr-seek-framedrop=no") {
+            gopTrial("gop-rebased-stepBack", command: "stepBack absolute+exact \(stamp(rebased)) video-sync=desync hr-seek-framedrop=no") {
                 engine.stepBack(to: rebased)
             }
-            gopTrial("gop-rebased", "seek \(stamp(rebased)) absolute+exact rebased-keyframe") {
+            gopTrial("gop-rebased", command: "seek \(stamp(rebased)) absolute+exact rebased-keyframe") {
                 _ = engine.diagnosticCommand(["seek", stamp(rebased), "absolute+exact"])
             }
         } else {
@@ -156,10 +157,10 @@ private enum NavMatrix {
         if let raw = GOPStep.previous(before: absoluteNow, keyframes: diag.rawKeyframes) {
             let adjusted = raw - demuxerStart
             keep("gop-raw rawPTS=\(raw) demuxer-start-time=\(demuxerStart) adjusted=\(adjusted)")
-            gopTrial("gop-raw-adjusted-stepBack", "stepBack absolute+exact \(stamp(adjusted)) video-sync=desync hr-seek-framedrop=no") {
+            gopTrial("gop-raw-adjusted-stepBack", command: "stepBack absolute+exact \(stamp(adjusted)) video-sync=desync hr-seek-framedrop=no") {
                 engine.stepBack(to: adjusted)
             }
-            gopTrial("gop-raw-adjusted", "seek \(stamp(adjusted)) absolute+exact raw-pts-minus-demuxer-start") {
+            gopTrial("gop-raw-adjusted", command: "seek \(stamp(adjusted)) absolute+exact raw-pts-minus-demuxer-start") {
                 _ = engine.diagnosticCommand(["seek", stamp(adjusted), "absolute+exact"])
             }
         } else {
@@ -273,7 +274,7 @@ private enum NavMatrix {
                 sourceDuration: max(duration, timeline.duration)
             )
             switch result {
-            case .hit(let cachedFrame, let point):
+            case .some(.hit(let cachedFrame, let point)):
                 hits += 1
                 time = point.timelineTime
                 displayed = cachedFrame.sourceTime
@@ -282,14 +283,14 @@ private enum NavMatrix {
                 let line = "gop-cache \(label) hit source=\(stamp(cachedFrame.sourceTime)) timeline=\(stamp(point.timelineTime)) prefetch=\(prefetch)"
                 keep(line)
                 print(line)
-            case .miss(let target, let prefetchWindow):
+            case .some(.miss(let target, let prefetchWindow)):
                 misses += 1
                 time = target.timelineTime
                 displayed = target.sourceTime
                 let line = "gop-cache \(label) miss source=\(stamp(target.sourceTime)) window=\(stamp(prefetchWindow.lowerBound))...\(stamp(prefetchWindow.upperBound)) fallback=mpv"
                 keep(line)
                 print(line)
-            case nil:
+            case .none:
                 let line = "gop-cache \(label) stayed timeline=\(stamp(time))"
                 keep(line)
                 print(line)
