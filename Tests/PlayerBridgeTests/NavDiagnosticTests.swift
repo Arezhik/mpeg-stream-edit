@@ -51,7 +51,7 @@ private enum NavMatrix {
         var changedHW = false
         defer {
             if changedHW {
-                _ = engine.diagnosticSet("hwdec", "auto-copy")
+                _ = engine.diagnosticSet("hwdec", "no")
             }
             engine.shutdown()
         }
@@ -78,8 +78,9 @@ private enum NavMatrix {
         let playback = engine.diagnosticProperty("playback-time")
         let demuxerStartText = engine.diagnosticProperty("demuxer-start-time")
         let hwdec = engine.diagnosticProperty("hwdec-current")
-        keep("settled time-pos=\(settled) playback-time=\(playback) demuxer-start-time=\(demuxerStartText) hwdec-current=\(hwdec) origin=\(origin) fps=\(fps)")
-        print("settled time-pos=\(settled) playback-time=\(playback) demuxer-start-time=\(demuxerStartText) hwdec-current=\(hwdec)")
+        let seekOffset = engine.diagnosticProperty("hr-seek-demuxer-offset")
+        keep("settled time-pos=\(settled) playback-time=\(playback) demuxer-start-time=\(demuxerStartText) hwdec-current=\(hwdec) hr-seek-demuxer-offset=\(seekOffset) origin=\(origin) fps=\(fps)")
+        print("settled time-pos=\(settled) playback-time=\(playback) demuxer-start-time=\(demuxerStartText) hwdec-current=\(hwdec) hr-seek-demuxer-offset=\(seekOffset)")
 
         func park() -> Double {
             engine.perform(.pause)
@@ -126,9 +127,9 @@ private enum NavMatrix {
         trial("d-hwdec-no", "hwdec=no seek \(stamp(previousFrame)) absolute+exact") {
             _ = engine.diagnosticCommand(["seek", stamp(previousFrame), "absolute+exact"])
         }
-        let restoreRC = engine.diagnosticSet("hwdec", "auto-copy")
+        let restoreRC = engine.diagnosticSet("hwdec", "no")
         changedHW = false
-        keep("restored hwdec=auto-copy rc=\(restoreRC)")
+        keep("restored hwdec=no rc=\(restoreRC)")
 
         func gopTrial(_ name: String, command: String, body: () -> Void) {
             trial(name, command: command, body: body)

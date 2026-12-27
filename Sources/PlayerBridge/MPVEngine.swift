@@ -24,6 +24,8 @@ public struct EngineSnapshot: Sendable {
     public var eof = false
     public var audioPlayable = false
     public var failedMessage: String?
+    /// mpv `demuxer-start-time` when the property read succeeded and was finite.
+    public var demuxerStartTime: TimeInterval?
 }
 
 /// One libmpv core. Client calls stay on `queue`. Frames are `bgr0` (BGRA layout, alpha ignored).
@@ -303,7 +305,8 @@ public final class MPVEngine: @unchecked Sendable {
         self.ctx = ctx
         let options = [
             "vo": "libmpv",
-            "hwdec": "auto-copy",
+            "hwdec": "no",
+            "hr-seek-demuxer-offset": "1.5",
             "idle": "yes",
             "keep-open": "yes",
             "pause": "yes",
@@ -419,6 +422,9 @@ public final class MPVEngine: @unchecked Sendable {
             if sawFileLoaded { published.fileLoaded = true }
             if sawEndError { published.endError = true }
             if snap.has_audio != 0 { published.audioPlayable = true }
+            if snap.has_demuxer_start != 0 {
+                published.demuxerStartTime = snap.demuxer_start_time
+            }
             emit(published)
         }
         if snap.has_size != 0 && snap.dwidth > 1 && snap.dheight > 1 {

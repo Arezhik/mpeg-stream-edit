@@ -29,6 +29,10 @@ typedef struct mpv_shim_snapshot {
     int has_size;
     double audio_pts;
     int has_audio;
+    /* mpv demuxer-start-time. has_demuxer_start is 1 only when the read
+       succeeds and the value is finite. Existing fields stay in place. */
+    double demuxer_start_time;
+    int has_demuxer_start;
 } mpv_shim_snapshot;
 
 int mpv_shim_open(const char *path);

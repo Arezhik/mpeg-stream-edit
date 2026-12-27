@@ -16,8 +16,9 @@ public enum TransportCommand: Equatable, Sendable {
     case frameStep(Int)
 }
 
-/// J/K/L shuttle. Same direction doubles through 1, 2, 4, 8.
-/// The opposite direction restarts at 1x. K and a playing Space pause.
+/// J/K/L shuttle. Same direction doubles through 1, 2, 4, 8 and stays at 8.
+/// The opposite direction halves while the magnitude is above 1x, then flips to 1x.
+/// K and a playing Space pause.
 public struct PlaybackClock: Equatable, Sendable {
     public var time: TimeInterval
     public var duration: TimeInterval
@@ -41,6 +42,8 @@ public struct PlaybackClock: Equatable, Sendable {
         case .l:
             if rate > 0 {
                 rate = min(8, rate * 2)
+            } else if rate < -1 {
+                rate = rate / 2
             } else {
                 rate = 1
             }
@@ -48,6 +51,8 @@ public struct PlaybackClock: Equatable, Sendable {
         case .j:
             if rate < 0 {
                 rate = max(-8, rate * 2)
+            } else if rate > 1 {
+                rate = rate / 2
             } else {
                 rate = -1
             }
@@ -180,6 +185,47 @@ public struct StepHold: Equatable, Sendable {
             return .landed
         }
         return now >= until ? .giveUp : .ignore
+    }
+}
+
+/// Puts probe keyframes on mpv's `demuxer-start-time` clock.
+///
+/// When the probe subtracted a start time from absolute packet PTS and that
+/// start differs from mpv by more than 0.01 s, the returned times are
+/// `raw - demuxerStart`. Relative indexes (`probeOffset == 0`) and a missing
+/// or non-finite demuxer start stay on the probe's clock.
+public struct KeyframeClockAlignment: Equatable, Sendable {
+    public var times: [TimeInterval]
+    public var applied: Bool
+
+    public init(times: [TimeInterval], applied: Bool) {
+        self.times = times
+        self.applied = applied
+    }
+}
+
+public enum KeyframeClock {
+    /// Absolute difference that still counts as the same start time.
+    public static let matchTolerance: TimeInterval = 0.01
+
+    /// `probeOffset` is the amount the probe subtracted. Zero means `raw` was already relative.
+    /// `probeStart` is the start time that offset came from. Nil uses `probeOffset` when that offset is non-zero.
+    public static func reconcile(
+        raw: [TimeInterval],
+        probeOffset: TimeInterval,
+        probeStart: TimeInterval?,
+        demuxerStart: TimeInterval?
+    ) -> KeyframeClockAlignment {
+        let published = probeOffset == 0 ? raw : raw.map { $0 - probeOffset }
+        let unchanged = KeyframeClockAlignment(times: published, applied: false)
+        guard let demuxerStart, demuxerStart.isFinite else { return unchanged }
+        guard probeOffset != 0 else { return unchanged }
+        let baseline = probeStart ?? probeOffset
+        guard baseline.isFinite, abs(demuxerStart - baseline) > matchTolerance else { return unchanged }
+        return KeyframeClockAlignment(
+            times: raw.map { $0 - demuxerStart },
+            applied: true
+        )
     }
 }
 

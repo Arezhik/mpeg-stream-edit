@@ -58,6 +58,10 @@ public final class PlayerModel {
     private var jumpMisses = 0
     private var playheadHold: StepHold?
     private var probeTrace: ProbeDiagnostics?
+    /// First finite mpv `demuxer-start-time` for the open file. Nil until a snapshot reports one.
+    private var observedDemuxerStart: TimeInterval?
+    /// True after raw keyframes and `observedDemuxerStart` have been compared once.
+    private var keyframesReconciled = false
     private var lastPollSource: TimeInterval?
     private var lastPollDecision = ""
     /// Timeline time of a backward frame step. Polls inside that frame must not
@@ -147,6 +151,8 @@ public final class PlayerModel {
         jumpMisses = 0
         playheadHold = nil
         probeTrace = nil
+        observedDemuxerStart = nil
+        keyframesReconciled = false
         lastPollSource = nil
         lastPollDecision = ""
         pinnedFrameTimeline = nil
@@ -383,6 +389,9 @@ public final class PlayerModel {
     }
 
     fileprivate func apply(_ snapshot: EngineSnapshot) {
+        if let start = snapshot.demuxerStartTime {
+            noteDemuxerClock(start)
+        }
         if let message = snapshot.failedMessage {
             awaitingFile = false
             applyLoad(.libraryFailure(message))
@@ -481,6 +490,8 @@ public final class PlayerModel {
             installUnedited(seconds)
         }
         noteFrameRate()
+        keyframesReconciled = false
+        reconcileKeyframesIfNeeded()
     }
 
     private func startProbe(path: String) {
@@ -490,6 +501,46 @@ public final class PlayerModel {
             guard let found = await FileProbe.asset(path: path, resources: resources) else { return }
             box.deliverProbe(found.asset, trace: found.diagnostics)
         })
+    }
+
+    /// Stores the first finite demuxer start and aligns keyframes when the probe is already in.
+    private func noteDemuxerClock(_ start: TimeInterval) {
+        guard start.isFinite else { return }
+        guard observedDemuxerStart == nil else { return }
+        observedDemuxerStart = start
+        reconcileKeyframesIfNeeded()
+    }
+
+    /// Rebases absolute probe keyframes onto mpv's clock when the two start times disagree.
+    /// `pinnedFrameTimeline` is unchanged: `show` still keeps the clock on that frame grid.
+    private func reconcileKeyframesIfNeeded() {
+        guard !keyframesReconciled else { return }
+        guard let demuxer = observedDemuxerStart, demuxer.isFinite else { return }
+        guard let trace = probeTrace, let current = asset else { return }
+        keyframesReconciled = true
+        let before = current.keyframes
+        let aligned = KeyframeClock.reconcile(
+            raw: trace.rawKeyframes,
+            probeOffset: trace.rebaseOffset,
+            probeStart: trace.formatStartTime,
+            demuxerStart: demuxer
+        )
+        let after = aligned.applied ? aligned.times : before
+        NavDiagnostics.shared.log(
+            "probe",
+            "reconcile probeStart=\(fmt(trace.formatStartTime)) rebaseOffset=\(fmt(trace.rebaseOffset)) demuxer-start-time=\(fmt(demuxer)) applied=\(aligned.applied) before=[\(Self.head(before))] after=[\(Self.head(after))]"
+        )
+        guard aligned.applied else { return }
+        asset = MediaAsset(
+            url: current.url,
+            formatName: current.formatName,
+            duration: current.duration,
+            bitrate: current.bitrate,
+            streams: current.streams,
+            keyframes: aligned.times
+        )
+        probeTrace?.rebasedKeyframes = aligned.times
+        keyframeCache = KeyframeTimelineCache()
     }
 
     private func noteFrameRate() {
@@ -599,18 +650,7 @@ public final class PlayerModel {
                 return
             case .landed:
                 decision = "landed"
-                if pinnedFrameTimeline != nil {
-                    branch = "hold-landed-pinned"
-                    if var hold = playheadHold {
-                        hold.until = Date().addingTimeInterval(0.4)
-                        playheadHold = hold
-                    }
-                    if case .inside(let point) = result {
-                        show(point)
-                    }
-                    return
-                }
-                branch = "hold-landed"
+                branch = pinnedFrameTimeline != nil ? "hold-landed-pinned" : "hold-landed"
                 playheadHold = nil
                 if case .inside(let point) = result {
                     show(point)
@@ -794,6 +834,10 @@ public final class PlayerModel {
         let rebased = probeTrace?.rebasedKeyframes ?? asset?.keyframes ?? []
         let raw = probeTrace?.rawKeyframes ?? []
         return "timeline=\(Self.keyWindow(timelineKeys, around: timelineTime)) rebased=\(Self.keyWindow(rebased, around: source)) raw=\(Self.keyWindow(raw, around: source))"
+    }
+
+    private static func head(_ times: [TimeInterval]) -> String {
+        times.prefix(8).map { String(format: "%.6f", $0) }.joined(separator: ",")
     }
 
     private static func keyWindow(_ times: [TimeInterval], around: TimeInterval) -> String {

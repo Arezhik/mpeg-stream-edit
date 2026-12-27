@@ -1,6 +1,7 @@
 #include "mpv_shim.h"
 
 #include <dlfcn.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -205,6 +206,13 @@ int mpv_shim_snapshot_get(void *ctx, mpv_shim_snapshot *out) {
     out->has_size = get_int(ctx, "dwidth", &out->dwidth) == 0
         && get_int(ctx, "dheight", &out->dheight) == 0;
     out->has_audio = get_double(ctx, "audio-pts", &out->audio_pts) == 0;
+    {
+        double start = 0;
+        if (get_double(ctx, "demuxer-start-time", &start) == 0 && isfinite(start)) {
+            out->demuxer_start_time = start;
+            out->has_demuxer_start = 1;
+        }
+    }
     return 0;
 }
 
