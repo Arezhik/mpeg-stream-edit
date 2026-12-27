@@ -1,0 +1,44 @@
+name: Report a bug or request a feature
+description: What MPEG Stream Edit did, in plain language.
+title: "[MPEG Stream Edit]: "
+body:
+  - type: dropdown
+    id: type
+    attributes:
+      label: Type
+      options:
+        - Bug
+        - Feature
+    validations:
+      required: true
+
+  - type: input
+    id: short-summary
+    attributes:
+      label: Short summary
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: What happened
+      description: Replace the example.
+      value: |
+        ## Steps
+        1. Open `recording.ts`
+        2. Press Left arrow once
+
+        ## Expected
+        The previous frame.
+
+        ## Actual
+        The same frame.
+
+        ## File
+        Container (TS, VOB, or MPEG-2), interlaced or not, and roughly how long it is.
+
+        ## Version
+        App version and macOS version.
+    validations:
+      required: true

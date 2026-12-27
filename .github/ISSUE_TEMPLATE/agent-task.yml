@@ -1,0 +1,66 @@
+name: Feature or Bug (Agent-Ready)
+description: Structured issue for a test-first change
+title: "[Type]: "
+labels: ["triage"]
+body:
+  - type: dropdown
+    id: type
+    attributes:
+      label: Issue Type
+      options:
+        - Bug
+        - Feature
+        - UI / UX
+        - Refactor
+    validations:
+      required: true
+
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+      description: 1-2 sentences. The exact behavior change.
+      placeholder: Left arrow shows the previous picture instead of staying on the same frame.
+    validations:
+      required: true
+
+  - type: textarea
+    id: rules
+    attributes:
+      label: Rules & Logic
+      description: Deterministic rules and edge cases.
+      placeholder: |
+        - One Left press moves one frame toward the start
+        - A stale time-pos sample does not put the clock back
+        - Pause stays paused
+    validations:
+      required: true
+
+  - type: textarea
+    id: ui
+    attributes:
+      label: UI / UX
+      description: Control, label, default, placement. Or "None".
+      placeholder: None. Existing Left arrow.
+    validations:
+      required: false
+
+  - type: textarea
+    id: test_cases
+    attributes:
+      label: Test Cases (Input -> Expected)
+      description: Concrete cases an XCTest can assert without a window when possible.
+      placeholder: |
+        - source 1.0s, frame 0.033s, Left -> source about 0.967s, still paused
+        - no keyframe before In -> In stays
+    validations:
+      required: true
+
+  - type: textarea
+    id: constraints
+    attributes:
+      label: Constraints / Out of Scope
+      description: What must stay the same.
+      placeholder: In still snaps backward. Out still snaps forward. Stream copy stays the default.
+    validations:
+      required: false

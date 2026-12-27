@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Installed with: git config core.hooksPath .githooks
+# Git passes the commit message file as $1. Exit non-zero aborts the commit.
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+exec "$root/scripts/check-tdd-tests.sh" --staged --message-file "${1:-}"

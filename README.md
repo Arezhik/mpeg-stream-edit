@@ -41,3 +41,11 @@ scripts/package-app.sh --min-macos 14.0 --deps-prefix /path/to/arm64_sonoma
 ```
 
 After the copy, every bundled binary and dylib is checked. The build stops if any minimum OS is newer than `--min-macos`, or if any `/opt/homebrew` or `/usr/local` install name is left behind.
+
+## Working on the code
+
+[AGENTS.md](AGENTS.md) is the rule set. GitHub Copilot reads [.github/copilot-instructions.md](.github/copilot-instructions.md). Behavior changes are test-first ([docs/TDD.md](docs/TDD.md)). After clone:
+
+```bash
+git config core.hooksPath .githooks
+```

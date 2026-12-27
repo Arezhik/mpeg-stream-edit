@@ -1,0 +1,34 @@
+# MPEG Stream Edit
+
+Apple Silicon macOS app that replaces MPEG Streamclip for one job: open MPEG-2, VOB, or TS and cut unwanted sections without re-encoding. Read [AGENTS.md](../AGENTS.md) before editing. Locked behavior is [docs/DESIGN-CONTRACTS.md](../docs/DESIGN-CONTRACTS.md). Test-first rules are [docs/TDD.md](../docs/TDD.md).
+
+## Do not
+
+- Pass commands through `/bin/sh -c`. Use a `[String]` argument array.
+- Snap In and Out to the nearest keyframe. In is `.backward`, Out is `.forward`. No keyframe in that direction leaves the mark.
+- Put playback time back on the mpv source clock. Timeline time skips removed spans.
+- Replace libmpv with AVPlayer.
+- Make stream copy anything but the default. VideoToolbox is a fallback.
+- Import AppKit, SwiftUI, or libmpv from `MediaCore` or `ProcessRunner`.
+- Hand-edit `project.pbxproj`. Change `App/project.yml` and regenerate with XcodeGen. The project is gitignored.
+- Commit real media fixtures.
+- Install [tdd-guard](https://github.com/nizos/tdd-guard). It does not support XCTest. Follow [docs/TDD.md](../docs/TDD.md).
+- Fix an issue other than the one you were given.
+- Bump the version on a docs-only change.
+
+## Do
+
+- Write the XCTest first for any behavior change in `MediaCore`, `ProcessRunner`, or `PlayerBridge`. Confirm it fails, then implement.
+- Run `swift test -Xswiftc -strict-concurrency=complete -Xswiftc -warnings-as-errors` when `swift` is on PATH.
+- Run `scripts/check-tdd-tests.sh` before opening a PR.
+- Keep types that cross actors `Sendable`.
+- Say what a Mac still has to confirm. Arezhik merges only after that.
+
+## Layout
+
+- `Sources/MediaCore` — timeline, marks, export plan.
+- `Sources/ProcessRunner` — ffprobe, ffmpeg, batch queue.
+- `Sources/PlayerBridge` — playback, transport, scrubber, export UI state.
+- `Sources/CMPV` — libmpv C shim.
+- `App/` — SwiftUI shell only.
+- `Tests/` — `MediaCoreTests`, `ProcessRunnerTests`, `PlayerBridgeTests`.
