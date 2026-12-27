@@ -1,0 +1,13 @@
+{
+  "PostToolUse": [
+    {
+      "matcher": "Bash|Edit|Write|MultiEdit|Read|View",
+      "hooks": [
+        {
+          "type": "command",
+          "command": "python3 scripts/tdd-retro-hook.py"
+        }
+      ]
+    }
+  ]
+}
