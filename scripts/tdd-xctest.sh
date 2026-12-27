@@ -14,6 +14,10 @@ for arg in "$@"; do
   esac
 done
 
+if [[ "$(uname -s)" == "Linux" && -d /tmp/ncurses-lib ]]; then
+  export LD_LIBRARY_PATH="/tmp/ncurses-lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
+
 set +e
 swift test -Xswiftc -strict-concurrency=complete -Xswiftc -warnings-as-errors "$@" 2>&1 | tee "$log"
 code="${PIPESTATUS[0]}"
