@@ -56,8 +56,19 @@ public final class PlayerModel {
     private var pendingPause = false
     private var jumpTarget: TimelinePoint?
     private var jumpMisses = 0
-    private var holdPlayheadUntil = Date.distantPast
-    private var heldSource: TimeInterval = 0
+    private var playheadHold: StepHold?
+    private var probeTrace: ProbeDiagnostics?
+    /// First finite mpv `demuxer-start-time` for the open file. Nil until a snapshot reports one.
+    private var observedDemuxerStart: TimeInterval?
+    /// True after raw keyframes and `observedDemuxerStart` have been compared once.
+    private var keyframesReconciled = false
+    private var lastPollSource: TimeInterval?
+    private var lastPollDecision = ""
+    /// Timeline time of a backward frame step. Polls inside that frame must not
+    /// walk the clock off the frame grid (the seek lands inside the frame).
+    private var pinnedFrameTimeline: TimeInterval?
+    /// `stepBack` leaves mpv on `video-sync=desync`. Play must seek here first.
+    private var resumeAnchored = false
     private var scrubbing = false
     private var scrubTarget: TimeInterval?
     private var scrubArmed = false
@@ -138,7 +149,14 @@ public final class PlayerModel {
         markNote = nil
         jumpTarget = nil
         jumpMisses = 0
-        holdPlayheadUntil = .distantPast
+        playheadHold = nil
+        probeTrace = nil
+        observedDemuxerStart = nil
+        keyframesReconciled = false
+        lastPollSource = nil
+        lastPollDecision = ""
+        pinnedFrameTimeline = nil
+        resumeAnchored = false
         scrubbing = false
         scrubGesture.end()
         scrubTarget = nil
@@ -170,6 +188,13 @@ public final class PlayerModel {
 
     public func handle(_ key: TransportKey) {
         guard phase == .ready || phase == .loading else { return }
+        if let name = Self.navigationKeyName(key) {
+            NavDiagnostics.shared.markNavigation()
+            NavDiagnostics.shared.log(
+                "nav",
+                "key=\(name) phase=\(phaseLabel) clock=\(fmt(clock.time)) time=\(fmt(time)) fps=\(fmt(fps)) \(holdText())"
+            )
+        }
         switch key {
         case .gopForward:
             stepGOP(forward: true)
@@ -181,6 +206,7 @@ public final class PlayerModel {
             break
         }
         scrubbing = false
+        let before = clock.time
         let command = clock.handle(key)
         shuttleRate = clock.rate
         switch command {
@@ -188,24 +214,66 @@ public final class PlayerModel {
             seek(timeline: timelineTime, pausing: true)
         case .play:
             scrubbing = false
-            holdPlayheadUntil = .distantPast
-            engine.perform(command)
+            playheadHold = nil
+            pinnedFrameTimeline = nil
+            if resumeAnchored {
+                resumeAnchored = false
+                let source = timeline.point(at: clock.time)?.sourceTime ?? clock.time
+                engine.play(rate: clock.rate, anchoredAt: source)
+            } else {
+                engine.perform(command)
+            }
         case .pause, .reposition:
             engine.perform(command)
-        case .frameStep:
-            time = clock.time
-            engine.perform(command)
+        case .frameStep(let frames):
+            if frames < 0 {
+                if clock.time >= before {
+                    NavDiagnostics.shared.log(
+                        "nav",
+                        "key=Left before=\(fmt(before)) clock=\(fmt(clock.time)) skipped=clock-did-not-move fps=\(fmt(fps)) \(holdText()) engine=none"
+                    )
+                    return
+                }
+                stepBackwardFrame(leftTimeline: before)
+            } else {
+                let source = timeline.point(at: clock.time)?.sourceTime ?? clock.time
+                NavDiagnostics.shared.log(
+                    "nav",
+                    "key=Right before=\(fmt(before)) targetTimeline=\(fmt(clock.time)) targetSource=\(fmt(source)) fps=\(fmt(fps)) nearby=\(nearbyText(timeline: clock.time, source: source)) \(holdText()) engine=perform(frameStep(\(frames)))"
+                )
+                time = clock.time
+                pinnedFrameTimeline = nil
+                playheadHold = nil
+                resumeAnchored = false
+                engine.perform(command)
+            }
         }
     }
 
     public func stepGOP(forward: Bool) {
         guard phase == .ready || phase == .loading, duration > 0 else { return }
+        NavDiagnostics.shared.markNavigation()
+        let name = forward ? "Down" : "Up"
+        let before = clock.time
+        let sourceNow = timeline.point(at: time)?.sourceTime ?? time
         let target = forward
             ? GOPStep.next(after: time, keyframes: keyframeTimes)
             : GOPStep.previous(before: time, keyframes: keyframeTimes)
-        guard let target else { return }
+        guard let target else {
+            NavDiagnostics.shared.log(
+                "nav",
+                "key=\(name) before=\(fmt(before)) targetTimeline=nil targetSource=nil fps=\(fmt(fps)) nearby=\(nearbyText(timeline: time, source: sourceNow)) \(holdText()) engine=none"
+            )
+            return
+        }
+        let targetSource = timeline.point(at: target)?.sourceTime ?? target
+        NavDiagnostics.shared.log(
+            "nav",
+            "key=\(name) before=\(fmt(before)) targetTimeline=\(fmt(target)) targetSource=\(fmt(targetSource)) fps=\(fmt(fps)) nearby=\(nearbyText(timeline: time, source: sourceNow)) \(holdText()) engine=seek(timeline:)"
+        )
         scrubbing = false
         seek(timeline: target, pausing: true)
+        NavDiagnostics.shared.log("nav", "key=\(name) after-seek \(holdText())")
     }
 
     public func seek(fraction: Double) {
@@ -227,7 +295,7 @@ public final class PlayerModel {
             clock.time = clamped
         }
         scrubbing = true
-        holdPlayhead(source: timeline.point(at: clamped)?.sourceTime ?? clamped)
+        holdPlayhead(source: timeline.point(at: clamped)?.sourceTime ?? clamped, behind: nil)
         jumpTarget = nil
         time = clock.time
         scrubTarget = clamped
@@ -321,6 +389,9 @@ public final class PlayerModel {
     }
 
     fileprivate func apply(_ snapshot: EngineSnapshot) {
+        if let start = snapshot.demuxerStartTime {
+            noteDemuxerClock(start)
+        }
         if let message = snapshot.failedMessage {
             awaitingFile = false
             applyLoad(.libraryFailure(message))
@@ -353,7 +424,11 @@ public final class PlayerModel {
                 pendingSourceTime = nil
                 noteDuration(snapshot.duration)
                 if pendingPause {
-                    engine.perform(.seek(pending))
+                    if resumeAnchored {
+                        engine.stepBack(to: pending)
+                    } else {
+                        engine.perform(.seek(pending))
+                    }
                 } else {
                     engine.perform(.reposition(pending))
                 }
@@ -403,23 +478,69 @@ public final class PlayerModel {
         }
     }
 
-    fileprivate func adoptProbe(_ asset: MediaAsset) {
+    fileprivate func adoptProbe(_ asset: MediaAsset, trace: ProbeDiagnostics?) {
         guard asset.url.path == openedPath else { return }
         self.asset = asset
+        if let trace {
+            probeTrace = trace
+            NavDiagnostics.shared.log("probe", trace.summary)
+        }
         if let seconds = asset.duration, seconds > 0 {
             lockedProbeDuration = true
             installUnedited(seconds)
         }
         noteFrameRate()
+        keyframesReconciled = false
+        reconcileKeyframesIfNeeded()
     }
 
     private func startProbe(path: String) {
         let resources = Bundle.main.resourceURL
         let box = box
         probeGate.replace(Task.detached {
-            guard let asset = await FileProbe.asset(path: path, resources: resources) else { return }
-            box.deliverProbe(asset)
+            guard let found = await FileProbe.asset(path: path, resources: resources) else { return }
+            box.deliverProbe(found.asset, trace: found.diagnostics)
         })
+    }
+
+    /// Stores the first finite demuxer start and aligns keyframes when the probe is already in.
+    private func noteDemuxerClock(_ start: TimeInterval) {
+        guard start.isFinite else { return }
+        guard observedDemuxerStart == nil else { return }
+        observedDemuxerStart = start
+        reconcileKeyframesIfNeeded()
+    }
+
+    /// Rebases absolute probe keyframes onto mpv's clock when the two start times disagree.
+    /// `pinnedFrameTimeline` is unchanged: `show` still keeps the clock on that frame grid.
+    private func reconcileKeyframesIfNeeded() {
+        guard !keyframesReconciled else { return }
+        guard let demuxer = observedDemuxerStart, demuxer.isFinite else { return }
+        guard let trace = probeTrace, let current = asset else { return }
+        keyframesReconciled = true
+        let before = current.keyframes
+        let aligned = KeyframeClock.reconcile(
+            raw: trace.rawKeyframes,
+            probeOffset: trace.rebaseOffset,
+            probeStart: trace.formatStartTime,
+            demuxerStart: demuxer
+        )
+        let after = aligned.applied ? aligned.times : before
+        NavDiagnostics.shared.log(
+            "probe",
+            "reconcile probeStart=\(fmt(trace.formatStartTime)) rebaseOffset=\(fmt(trace.rebaseOffset)) demuxer-start-time=\(fmt(demuxer)) applied=\(aligned.applied) before=[\(Self.head(before))] after=[\(Self.head(after))]"
+        )
+        guard aligned.applied else { return }
+        asset = MediaAsset(
+            url: current.url,
+            formatName: current.formatName,
+            duration: current.duration,
+            bitrate: current.bitrate,
+            streams: current.streams,
+            keyframes: aligned.times
+        )
+        probeTrace?.rebasedKeyframes = aligned.times
+        keyframeCache = KeyframeTimelineCache()
     }
 
     private func noteFrameRate() {
@@ -477,16 +598,36 @@ public final class PlayerModel {
     }
 
     private func ingest(sourceTime: TimeInterval) {
-        guard timeline.duration > 0, let loadedPath, !scrubbing else { return }
+        let clockBefore = clock.time
+        let timeBefore = time
+        var decision = "none"
+        var branch = "enter"
+        defer {
+            logPoll(
+                sourceTime: sourceTime,
+                decision: decision,
+                branch: branch,
+                clockBefore: clockBefore,
+                timeBefore: timeBefore
+            )
+        }
+        guard timeline.duration > 0, let loadedPath, !scrubbing else {
+            branch = scrubbing ? "scrubbing" : "not-ready"
+            return
+        }
         let sourceURL = URL(fileURLWithPath: loadedPath)
         guard let result = timeline.follow(
             sourceURL: sourceURL,
             sourceTime: sourceTime,
             segmentID: activeSegmentID,
             forward: shuttleRate >= 0
-        ) else { return }
+        ) else {
+            branch = "no-follow"
+            return
+        }
 
         if let target = jumpTarget {
+            branch = "jump-target"
             if case .inside(let point) = result, point.segmentID == target.segmentID {
                 jumpTarget = nil
                 jumpMisses = 0
@@ -501,20 +642,36 @@ public final class PlayerModel {
             return
         }
 
-        if shuttleRate == 0, Date() < holdPlayheadUntil {
-            if case .inside(let point) = result, abs(sourceTime - heldSource) < 0.2 {
-                holdPlayheadUntil = .distantPast
-                show(point)
+        if shuttleRate == 0, let hold = playheadHold {
+            switch hold.decision(sourceTime: sourceTime, now: Date()) {
+            case .ignore:
+                decision = "ignored"
+                branch = "hold-ignore"
+                return
+            case .landed:
+                decision = "landed"
+                branch = pinnedFrameTimeline != nil ? "hold-landed-pinned" : "hold-landed"
+                playheadHold = nil
+                if case .inside(let point) = result {
+                    show(point)
+                }
+                return
+            case .giveUp:
+                decision = "gave-up"
+                branch = "hold-give-up"
+                playheadHold = nil
             }
-            return
         }
 
         switch result {
         case .inside(let point):
+            branch = decision == "none" ? "inside" : branch
             show(point, paced: true)
         case .jump(let point):
+            branch = "jump"
             beginJump(point, pausing: false)
         case .ended(let point):
+            branch = "ended"
             _ = clock.handle(.k)
             shuttleRate = clock.rate
             beginJump(point, pausing: true)
@@ -537,6 +694,17 @@ public final class PlayerModel {
             duration = span
         }
         clock.time = point.timelineTime
+        if shuttleRate == 0, let pinned = pinnedFrameTimeline {
+            let frame = 1.0 / max(fps, 1)
+            if abs(point.timelineTime - pinned) < frame * 0.85 {
+                clock.time = pinned
+                activeSegmentID = point.segmentID
+                if time != pinned { time = pinned }
+                return
+            }
+            pinnedFrameTimeline = nil
+            clock.time = point.timelineTime
+        }
         if !paced || PlayheadCadence.shouldPublish(from: time, to: point.timelineTime, fps: fps) {
             if time != point.timelineTime {
                 time = point.timelineTime
@@ -553,10 +721,16 @@ public final class PlayerModel {
         guard let point = timeline.point(at: target) else { return }
         duration = total
         clock.duration = total
+        pinnedFrameTimeline = nil
         if pausing {
             shuttleRate = 0
+            let leftSource = timeline.point(at: time)?.sourceTime
             _ = clock.seek(to: point.timelineTime)
-            holdPlayhead(source: point.sourceTime)
+            let ceiling = leftSource.flatMap { old in
+                point.sourceTime + 0.05 < old ? old - 0.04 : nil
+            }
+            holdPlayhead(source: point.sourceTime, behind: ceiling)
+            resumeAnchored = ceiling != nil
         } else {
             clock.time = point.timelineTime
         }
@@ -574,19 +748,149 @@ public final class PlayerModel {
             awaitingFile = true
             pendingSourceTime = point.sourceTime
             pendingPause = pausing
+            NavDiagnostics.shared.log(
+                "nav-engine",
+                "call=load(\(path)) pendingSource=\(fmt(point.sourceTime)) pausing=\(pausing)"
+            )
             engine.load(path: path)
             return
         }
         if pausing {
-            engine.perform(.seek(point.sourceTime))
+            if resumeAnchored {
+                NavDiagnostics.shared.log("nav-engine", "call=stepBack(\(fmt(point.sourceTime))) path=\(path)")
+                engine.stepBack(to: point.sourceTime)
+            } else {
+                NavDiagnostics.shared.log("nav-engine", "call=perform(seek \(fmt(point.sourceTime))) path=\(path)")
+                engine.perform(.seek(point.sourceTime))
+            }
         } else {
+            NavDiagnostics.shared.log("nav-engine", "call=perform(reposition \(fmt(point.sourceTime))) path=\(path)")
             engine.perform(.reposition(point.sourceTime))
         }
     }
 
-    private func holdPlayhead(source: TimeInterval) {
-        heldSource = source
-        holdPlayheadUntil = Date().addingTimeInterval(2)
+    /// Left arrow. The clock has already moved to the previous timeline frame.
+    private func stepBackwardFrame(leftTimeline: TimeInterval) {
+        let frame = 1.0 / max(fps, 1)
+        let landedTimeline = clock.time
+        guard let start = timeline.point(at: landedTimeline) else {
+            NavDiagnostics.shared.log(
+                "nav",
+                "key=Left before=\(fmt(leftTimeline)) targetTimeline=\(fmt(landedTimeline)) targetSource=nil fps=\(fmt(fps)) engine=none"
+            )
+            time = landedTimeline
+            return
+        }
+        let leftSource = timeline.point(at: leftTimeline)?.sourceTime ?? (start.sourceTime + frame)
+        let seekSource = FrameBackStep.seekSource(frameStart: start.sourceTime, frameEnd: leftSource, fps: fps)
+        time = landedTimeline
+        shuttleRate = 0
+        resumeAnchored = true
+        pinnedFrameTimeline = landedTimeline
+        jumpTarget = nil
+        jumpMisses = 0
+        let ceiling = max(seekSource + frame * 0.05, leftSource - frame * 0.15)
+        playheadHold = StepHold(
+            expected: seekSource,
+            tolerance: frame * 0.5,
+            rejectAtOrAfter: ceiling,
+            until: Date().addingTimeInterval(1.5)
+        )
+        NavDiagnostics.shared.log(
+            "nav",
+            "key=Left before=\(fmt(leftTimeline)) targetTimeline=\(fmt(landedTimeline)) targetSource=\(fmt(start.sourceTime)) seekSource=\(fmt(seekSource)) leftSource=\(fmt(leftSource)) fps=\(fmt(fps)) nearby=\(nearbyText(timeline: landedTimeline, source: start.sourceTime)) \(holdText()) engine=stepBack(\(fmt(seekSource)))"
+        )
+        engine.stepBack(to: seekSource)
+    }
+
+    private var phaseLabel: String {
+        switch phase {
+        case .empty: return "empty"
+        case .loading: return "loading"
+        case .ready: return "ready"
+        case .missing: return "missing"
+        case .missingLibrary: return "missingLibrary"
+        case .unsupported: return "unsupported"
+        case .error: return "error"
+        }
+    }
+
+    private func fmt(_ value: TimeInterval?) -> String {
+        guard let value else { return "nil" }
+        return String(format: "%.6f", value)
+    }
+
+    private func holdText() -> String {
+        let pin = fmt(pinnedFrameTimeline)
+        guard let hold = playheadHold else {
+            return "hold=nil pin=\(pin) resumeAnchored=\(resumeAnchored)"
+        }
+        let until = String(format: "%.3f", hold.until.timeIntervalSince1970)
+        return "hold expected=\(fmt(hold.expected)) tol=\(fmt(hold.tolerance)) reject=\(fmt(hold.rejectAtOrAfter)) until=\(until) pin=\(pin) resumeAnchored=\(resumeAnchored)"
+    }
+
+    private func nearbyText(timeline timelineTime: TimeInterval, source: TimeInterval) -> String {
+        let timelineKeys = keyframeTimes
+        let rebased = probeTrace?.rebasedKeyframes ?? asset?.keyframes ?? []
+        let raw = probeTrace?.rawKeyframes ?? []
+        return "timeline=\(Self.keyWindow(timelineKeys, around: timelineTime)) rebased=\(Self.keyWindow(rebased, around: source)) raw=\(Self.keyWindow(raw, around: source))"
+    }
+
+    private static func head(_ times: [TimeInterval]) -> String {
+        times.prefix(8).map { String(format: "%.6f", $0) }.joined(separator: ",")
+    }
+
+    private static func keyWindow(_ times: [TimeInterval], around: TimeInterval) -> String {
+        let before = times.filter { $0 < around - 0.000_5 }.suffix(3)
+        let on = times.filter { abs($0 - around) <= 0.000_5 }
+        let after = times.filter { $0 > around + 0.000_5 }.prefix(3)
+        let slice = (Array(before) + on + Array(after)).map { String(format: "%.6f", $0) }
+        return "[\(slice.joined(separator: ","))]"
+    }
+
+    private static func navigationKeyName(_ key: TransportKey) -> String? {
+        switch key {
+        case .stepBack: return "Left"
+        case .stepForward: return "Right"
+        case .gopBack: return "Up"
+        case .gopForward: return "Down"
+        default: return nil
+        }
+    }
+
+    private func logPoll(
+        sourceTime: TimeInterval,
+        decision: String,
+        branch: String,
+        clockBefore: TimeInterval,
+        timeBefore: TimeInterval
+    ) {
+        let sourceChanged = lastPollSource != sourceTime
+        let decisionChanged = lastPollDecision != decision
+        let clockChanged = clock.time != clockBefore || time != timeBefore
+        let holdHit = decision != "none"
+        if shuttleRate == 0 && !sourceChanged && !decisionChanged && !clockChanged && !holdHit {
+            return
+        }
+        if shuttleRate != 0 && !sourceChanged && !decisionChanged && !clockChanged {
+            return
+        }
+        lastPollSource = sourceTime
+        lastPollDecision = decision
+        NavDiagnostics.shared.log(
+            "poll",
+            "sourceTime=\(fmt(sourceTime)) decision=\(decision) branch=\(branch) clock \(fmt(clockBefore))->\(fmt(clock.time)) time \(fmt(timeBefore))->\(fmt(time)) \(holdText())"
+        )
+    }
+
+    private func holdPlayhead(source: TimeInterval, behind: TimeInterval?) {
+        let tolerance = behind.map { max(0.2, $0 - source) } ?? 0.2
+        playheadHold = StepHold(
+            expected: source,
+            tolerance: tolerance,
+            rejectAtOrAfter: behind,
+            until: Date().addingTimeInterval(2)
+        )
     }
 
     private func flushScrub() {
@@ -668,8 +972,8 @@ private final class MainBox: @unchecked Sendable {
         }
     }
 
-    func deliverProbe(_ asset: MediaAsset) {
-        Task { @MainActor in self.model?.adoptProbe(asset) }
+    func deliverProbe(_ asset: MediaAsset, trace: ProbeDiagnostics?) {
+        Task { @MainActor in self.model?.adoptProbe(asset, trace: trace) }
     }
 }
 
@@ -695,15 +999,16 @@ private final class ProbeGate: @unchecked Sendable {
 }
 
 private enum FileProbe {
-    static func asset(path: String, resources: URL?) async -> MediaAsset? {
+    static func asset(path: String, resources: URL?) async -> ProbeReport? {
         let tools = ToolLocator.locate(resourceDirectory: resources, exists: executable)
         guard let tools else { return nil }
         if Task.isCancelled { return nil }
         do {
-            let probed = try await FFprobeService(executable: tools.ffprobe).probe(path: path)
+            let probed = try await FFprobeService(executable: tools.ffprobe).probeReport(path: path)
             if Task.isCancelled { return nil }
             return probed
         } catch {
+            NavDiagnostics.shared.log("probe", "failed path=\(path) error=\(String(describing: error))")
             return nil
         }
     }

@@ -24,6 +24,8 @@ public struct EngineSnapshot: Sendable {
     public var eof = false
     public var audioPlayable = false
     public var failedMessage: String?
+    /// mpv `demuxer-start-time` when the property read succeeded and was finite.
+    public var demuxerStartTime: TimeInterval?
 }
 
 /// One libmpv core. Client calls stay on `queue`. Frames are `bgr0` (BGRA layout, alpha ignored).
@@ -43,7 +45,14 @@ public final class MPVEngine: @unchecked Sendable {
     private var sawFrame = false
     private var fileOpen = false
     private var loadQueue = EngineLoadQueue()
+    private var propertyShots: [(due: Date, label: String)] = []
     private let wakeup: Wakeup
+
+    private static let watchedProperties = [
+        "time-pos", "playback-time", "demuxer-start-time", "seeking", "pause",
+        "video-sync", "hr-seek", "hr-seek-framedrop", "hwdec-current", "core-idle",
+        "eof-reached", "estimated-vf-fps",
+    ]
 
     public init() {
         wakeup = Wakeup()
@@ -68,12 +77,15 @@ public final class MPVEngine: @unchecked Sendable {
 
     public func load(path: String) {
         queue.async {
+            NavDiagnostics.shared.log("mpv-cmd", "load request path=\(path)")
             switch self.loadQueue.requestLoad(path) {
             case .queued:
+                NavDiagnostics.shared.log("mpv-cmd", "load queued path=\(path)")
                 return
             case .loadNow(let path):
                 self.performLoad(path)
             case .fail(let message):
+                NavDiagnostics.shared.log("mpv-cmd", "load fail path=\(path) message=\(message)")
                 self.emit(EngineSnapshot(failedMessage: message))
             }
         }
@@ -81,27 +93,180 @@ public final class MPVEngine: @unchecked Sendable {
 
     public func perform(_ command: TransportCommand) {
         queue.async {
-            guard let ctx = self.ctx else { return }
+            guard let ctx = self.ctx else {
+                NavDiagnostics.shared.log("mpv-cmd", "perform \(Self.describe(command)) ctx=nil")
+                return
+            }
             switch command {
             case .pause:
-                _ = mpv_shim_set_flag(ctx, "pause", 1)
+                self.logProperties(ctx, "pause before")
+                let rc = mpv_shim_set_flag(ctx, "pause", 1)
+                NavDiagnostics.shared.log("mpv-set", "pause set_flag pause=1 rc=\(rc)")
+                self.logProperties(ctx, "pause after-call")
+                self.schedulePropertyShots("pause")
             case .play(let rate):
+                self.logProperties(ctx, "play(\(rate)) before")
                 let backward = rate < 0
-                _ = mpv_shim_set_string(ctx, "play-dir", backward ? "backward" : "forward")
-                _ = mpv_shim_set_double(ctx, "speed", abs(rate) == 0 ? 1 : abs(rate))
-                _ = mpv_shim_set_flag(ctx, "pause", 0)
+                let dir = backward ? "backward" : "forward"
+                let dirRC = mpv_shim_set_string(ctx, "play-dir", dir)
+                NavDiagnostics.shared.log("mpv-set", "play set_string play-dir=\(dir) rc=\(dirRC)")
+                let speed = abs(rate) == 0 ? 1 : abs(rate)
+                let speedRC = mpv_shim_set_double(ctx, "speed", speed)
+                NavDiagnostics.shared.log("mpv-set", "play set_double speed=\(speed) rc=\(speedRC)")
+                let pauseRC = mpv_shim_set_flag(ctx, "pause", 0)
+                NavDiagnostics.shared.log("mpv-set", "play set_flag pause=0 rc=\(pauseRC)")
+                self.logProperties(ctx, "play(\(rate)) after-call")
+                self.schedulePropertyShots("play(\(rate))")
             case .seek(let time):
-                _ = mpv_shim_set_flag(ctx, "pause", 1)
-                _ = mpv_shim_command(ctx, "seek", String(time), "absolute+exact", nil)
+                NavDiagnostics.shared.markNavigation()
+                let stamp = Self.timestamp(time)
+                self.logProperties(ctx, "seek \(stamp) absolute+exact before")
+                let pauseRC = mpv_shim_set_flag(ctx, "pause", 1)
+                NavDiagnostics.shared.log("mpv-set", "seek set_flag pause=1 rc=\(pauseRC)")
+                let syncRC = mpv_shim_set_string(ctx, "video-sync", "audio")
+                NavDiagnostics.shared.log("mpv-set", "seek set_string video-sync=audio rc=\(syncRC)")
+                let rc = mpv_shim_command(ctx, "seek", stamp, "absolute+exact", nil)
+                NavDiagnostics.shared.log("mpv-cmd", "seek \(stamp) absolute+exact rc=\(rc)")
+                self.logProperties(ctx, "seek \(stamp) absolute+exact after-call")
+                self.schedulePropertyShots("seek \(stamp)")
             case .reposition(let time):
-                _ = mpv_shim_command(ctx, "seek", String(time), "absolute+exact", nil)
+                NavDiagnostics.shared.markNavigation()
+                let stamp = Self.timestamp(time)
+                self.logProperties(ctx, "reposition \(stamp) absolute+exact before")
+                let rc = mpv_shim_command(ctx, "seek", stamp, "absolute+exact", nil)
+                NavDiagnostics.shared.log("mpv-cmd", "reposition seek \(stamp) absolute+exact rc=\(rc)")
+                self.logProperties(ctx, "reposition \(stamp) absolute+exact after-call")
+                self.schedulePropertyShots("reposition \(stamp)")
             case .frameStep(let frames):
-                _ = mpv_shim_set_flag(ctx, "pause", 1)
+                NavDiagnostics.shared.markNavigation()
+                self.logProperties(ctx, "frameStep(\(frames)) before")
+                let pauseRC = mpv_shim_set_flag(ctx, "pause", 1)
+                NavDiagnostics.shared.log("mpv-set", "frameStep set_flag pause=1 rc=\(pauseRC)")
+                let syncRC = mpv_shim_set_string(ctx, "video-sync", "audio")
+                NavDiagnostics.shared.log("mpv-set", "frameStep set_string video-sync=audio rc=\(syncRC)")
                 let name = frames >= 0 ? "frame-step" : "frame-back-step"
-                for _ in 0..<max(1, abs(frames)) {
-                    _ = mpv_shim_command(ctx, name, nil, nil, nil)
+                let count = max(1, abs(frames))
+                for index in 0..<count {
+                    let rc = mpv_shim_command(ctx, name, nil, nil, nil)
+                    NavDiagnostics.shared.log("mpv-cmd", "frameStep command \(name) index=\(index) rc=\(rc)")
                 }
+                self.logProperties(ctx, "frameStep(\(frames)) after-call")
+                self.schedulePropertyShots("frameStep(\(frames))")
             }
+        }
+    }
+
+    /// Show the previous frame.
+    ///
+    /// Not `frame-back-step`. That command seeks (mpv manual: `frame-step -1 seek`)
+    /// and, with `hwdec=auto-copy`, did not present a new picture on MPEG-2
+    /// (issue #12, attempt 2). `deinterlace=auto` plus the default
+    /// `hr-seek-framedrop=yes` also skips the target frame (mpv manual,
+    /// `--hr-seek-framedrop`). Seek inside the previous frame instead, and
+    /// detach `video-sync` so the audio clock cannot pull the picture back.
+    public func stepBack(to sourceTime: TimeInterval) {
+        queue.async {
+            let stamp = Self.timestamp(sourceTime)
+            guard let ctx = self.ctx else {
+                NavDiagnostics.shared.log("mpv-cmd", "stepBack \(stamp) absolute+exact ctx=nil")
+                return
+            }
+            NavDiagnostics.shared.markNavigation()
+            self.logProperties(ctx, "stepBack \(stamp) before")
+            let pauseRC = mpv_shim_set_flag(ctx, "pause", 1)
+            NavDiagnostics.shared.log("mpv-set", "stepBack set_flag pause=1 rc=\(pauseRC)")
+            let syncRC = mpv_shim_set_string(ctx, "video-sync", "desync")
+            NavDiagnostics.shared.log("mpv-set", "stepBack set_string video-sync=desync rc=\(syncRC)")
+            let dropRC = mpv_shim_set_string(ctx, "hr-seek-framedrop", "no")
+            NavDiagnostics.shared.log("mpv-set", "stepBack set_string hr-seek-framedrop=no rc=\(dropRC)")
+            let rc = mpv_shim_command(ctx, "seek", stamp, "absolute+exact", nil)
+            NavDiagnostics.shared.log("mpv-cmd", "stepBack seek \(stamp) absolute+exact rc=\(rc)")
+            self.logProperties(ctx, "stepBack \(stamp) after-call")
+            self.schedulePropertyShots("stepBack \(stamp)")
+        }
+    }
+
+    /// Play from a source time. Used after `stepBack`, which leaves `video-sync=desync`.
+    /// The seek runs before audio sync is restored so play does not jump to the old clock.
+    public func play(rate: Double, anchoredAt sourceTime: TimeInterval) {
+        queue.async {
+            let stamp = Self.timestamp(sourceTime)
+            guard let ctx = self.ctx else {
+                NavDiagnostics.shared.log("mpv-cmd", "play anchored rate=\(rate) seek \(stamp) ctx=nil")
+                return
+            }
+            NavDiagnostics.shared.markNavigation()
+            self.logProperties(ctx, "play anchored rate=\(rate) \(stamp) before")
+            let backward = rate < 0
+            let pauseRC = mpv_shim_set_flag(ctx, "pause", 1)
+            NavDiagnostics.shared.log("mpv-set", "play-anchored set_flag pause=1 rc=\(pauseRC)")
+            let seekRC = mpv_shim_command(ctx, "seek", stamp, "absolute+exact", nil)
+            NavDiagnostics.shared.log("mpv-cmd", "play-anchored seek \(stamp) absolute+exact rc=\(seekRC)")
+            let syncRC = mpv_shim_set_string(ctx, "video-sync", "audio")
+            NavDiagnostics.shared.log("mpv-set", "play-anchored set_string video-sync=audio rc=\(syncRC)")
+            let dir = backward ? "backward" : "forward"
+            let dirRC = mpv_shim_set_string(ctx, "play-dir", dir)
+            NavDiagnostics.shared.log("mpv-set", "play-anchored set_string play-dir=\(dir) rc=\(dirRC)")
+            let speed = abs(rate) == 0 ? 1 : abs(rate)
+            let speedRC = mpv_shim_set_double(ctx, "speed", speed)
+            NavDiagnostics.shared.log("mpv-set", "play-anchored set_double speed=\(speed) rc=\(speedRC)")
+            let resumeRC = mpv_shim_set_flag(ctx, "pause", 0)
+            NavDiagnostics.shared.log("mpv-set", "play-anchored set_flag pause=0 rc=\(resumeRC)")
+            self.logProperties(ctx, "play anchored rate=\(rate) \(stamp) after-call")
+            self.schedulePropertyShots("play-anchored \(stamp)")
+        }
+    }
+
+    /// Diagnostic-only. Not used by playback. Runs on the mpv queue and returns the command code.
+    public func diagnosticCommand(_ args: [String]) -> Int32 {
+        queue.sync {
+            let joined = args.joined(separator: " ")
+            guard let ctx = self.ctx else {
+                NavDiagnostics.shared.log("diag", "command ctx=nil \(joined)")
+                return Int32(-1)
+            }
+            NavDiagnostics.shared.markNavigation()
+            self.logProperties(ctx, "diag before \(joined)")
+            let rc: Int32
+            switch args.count {
+            case 1:
+                rc = mpv_shim_command(ctx, args[0], nil, nil, nil)
+            case 2:
+                rc = mpv_shim_command(ctx, args[0], args[1], nil, nil)
+            case 3:
+                rc = mpv_shim_command(ctx, args[0], args[1], args[2], nil)
+            case 4...:
+                rc = mpv_shim_command(ctx, args[0], args[1], args[2], args[3])
+            default:
+                rc = -1
+            }
+            NavDiagnostics.shared.log("mpv-cmd", "diag command \(joined) rc=\(rc)")
+            self.logProperties(ctx, "diag after-call \(joined)")
+            self.schedulePropertyShots("diag \(joined)")
+            return rc
+        }
+    }
+
+    /// Diagnostic-only property write. Not used by playback.
+    public func diagnosticSet(_ name: String, _ value: String) -> Int32 {
+        queue.sync {
+            guard let ctx = self.ctx else {
+                NavDiagnostics.shared.log("diag", "set ctx=nil \(name)=\(value)")
+                return Int32(-1)
+            }
+            let rc = mpv_shim_set_string(ctx, name, value)
+            NavDiagnostics.shared.log("mpv-set", "diag set_string \(name)=\(value) rc=\(rc)")
+            return rc
+        }
+    }
+
+    /// Diagnostic-only property read. Empty when mpv has no value or no core.
+    public func diagnosticProperty(_ name: String) -> String {
+        queue.sync {
+            guard let ctx = self.ctx else { return "" }
+            let (text, rc) = self.readProperty(ctx, name)
+            NavDiagnostics.shared.log("mpv-get", "\(name)=\(text) rc=\(rc)")
+            return text
         }
     }
 
@@ -125,7 +290,11 @@ public final class MPVEngine: @unchecked Sendable {
 
     private func boot() {
         guard stillRunning() else { return }
-        if mpv_shim_open(MPVLibrary.path()) != 0 {
+        let library = MPVLibrary.path()
+        NavDiagnostics.shared.noteLibraryPath(library)
+        let openRC = mpv_shim_open(library)
+        NavDiagnostics.shared.log("mpv", "open path=\(library) rc=\(openRC)")
+        if openRC != 0 {
             failBoot(String(cString: mpv_shim_open_error()), destroy: false)
             return
         }
@@ -136,7 +305,8 @@ public final class MPVEngine: @unchecked Sendable {
         self.ctx = ctx
         let options = [
             "vo": "libmpv",
-            "hwdec": "auto-copy",
+            "hwdec": "no",
+            "hr-seek-demuxer-offset": "1.5",
             "idle": "yes",
             "keep-open": "yes",
             "pause": "yes",
@@ -146,14 +316,22 @@ public final class MPVEngine: @unchecked Sendable {
             "input-vo-keyboard": "no",
             "terminal": "no",
             "deinterlace": "auto",
+            // Precise seeks. framedrop=no is required so deinterlace does not
+            // skip the target frame on a backward step (mpv manual).
+            "hr-seek": "yes",
+            "hr-seek-framedrop": "no",
         ]
         for (key, value) in options {
             _ = mpv_shim_set_option_string(ctx, key, value)
         }
-        if mpv_shim_initialize(ctx) < 0 {
+        let initRC = mpv_shim_initialize(ctx)
+        if initRC < 0 {
+            NavDiagnostics.shared.log("mpv", "initialize rc=\(initRC)")
             failBoot("mpv_initialize failed", destroy: true)
             return
         }
+        let logRC = mpv_shim_request_log_messages(ctx, "v")
+        NavDiagnostics.shared.log("mpv", "request_log_messages level=v rc=\(logRC)")
         guard let render = mpv_shim_render_create(ctx) else {
             failBoot("Could not start the software renderer", destroy: true)
             return
@@ -176,18 +354,56 @@ public final class MPVEngine: @unchecked Sendable {
     }
 
     private func performLoad(_ path: String) {
-        guard let ctx else { return }
+        guard let ctx else {
+            NavDiagnostics.shared.log("mpv-cmd", "loadfile ctx=nil path=\(path)")
+            return
+        }
+        NavDiagnostics.shared.markNavigation()
+        logProperties(ctx, "load before path=\(path)")
         sawFrame = false
         fileOpen = true
-        _ = mpv_shim_command(ctx, "loadfile", path, "replace", nil)
+        let syncRC = mpv_shim_set_string(ctx, "video-sync", "audio")
+        NavDiagnostics.shared.log("mpv-set", "load set_string video-sync=audio rc=\(syncRC)")
+        let rc = mpv_shim_command(ctx, "loadfile", path, "replace", nil)
+        NavDiagnostics.shared.log("mpv-cmd", "loadfile path=\(path) replace rc=\(rc)")
+        logProperties(ctx, "load after-call path=\(path)")
+        schedulePropertyShots("load")
     }
 
     private func pump() {
         guard stillRunning(), let ctx else { return }
         let eventPtr = UnsafeMutablePointer<mpv_shim_event>.allocate(capacity: 1)
         defer { eventPtr.deallocate() }
-        _ = mpv_shim_poll(ctx, 0.02, eventPtr)
-        let event = eventPtr.pointee
+        var sawFileLoaded = false
+        var sawEndError = false
+        var timeout = 0.02
+        for _ in 0..<200 {
+            eventPtr.pointee = mpv_shim_event()
+            let rc = mpv_shim_poll(ctx, timeout, eventPtr)
+            timeout = 0
+            if rc < 0 { break }
+            let event = eventPtr.pointee
+            if event.event_id == 0 { break }
+            if event.event_id == 2 {
+                let prefix = String(cString: mpv_shim_last_log_prefix())
+                let level = String(cString: mpv_shim_last_log_level())
+                let text = String(cString: mpv_shim_last_log_text())
+                NavDiagnostics.shared.recordMPV(level: level, prefix: prefix, text: text)
+            }
+            if event.event_id == 8 || event.event_id == 20 || event.event_id == 21 {
+                let name: String
+                switch event.event_id {
+                case 8: name = "FILE_LOADED"
+                case 20: name = "SEEK"
+                case 21: name = "PLAYBACK_RESTART"
+                default: name = "event"
+                }
+                NavDiagnostics.shared.log("mpv-event", "\(name) id=\(event.event_id) \(propertiesLine(ctx))")
+            }
+            if event.event_id == 8 { sawFileLoaded = true }
+            if event.event_id == 7 && event.end_reason == 4 { sawEndError = true }
+        }
+        flushPropertyShots(ctx)
 
         let snapPtr = UnsafeMutablePointer<mpv_shim_snapshot>.allocate(capacity: 1)
         defer { snapPtr.deallocate() }
@@ -203,9 +419,12 @@ public final class MPVEngine: @unchecked Sendable {
                 displayHeight: snap.has_size != 0 ? Int(snap.dheight) : 0,
                 eof: snap.has_eof != 0 && snap.eof != 0
             )
-            if event.event_id == 8 { published.fileLoaded = true }
-            if event.event_id == 7 && event.end_reason == 4 { published.endError = true }
+            if sawFileLoaded { published.fileLoaded = true }
+            if sawEndError { published.endError = true }
             if snap.has_audio != 0 { published.audioPlayable = true }
+            if snap.has_demuxer_start != 0 {
+                published.demuxerStartTime = snap.demuxer_start_time
+            }
             emit(published)
         }
         if snap.has_size != 0 && snap.dwidth > 1 && snap.dheight > 1 {
@@ -240,6 +459,73 @@ public final class MPVEngine: @unchecked Sendable {
 
     private func emit(_ snapshot: EngineSnapshot) {
         onSnapshot?(snapshot)
+    }
+
+    private func readProperty(_ ctx: UnsafeMutableRawPointer, _ name: String) -> (String, Int32) {
+        var buffer = [CChar](repeating: 0, count: 512)
+        let rc = buffer.withUnsafeMutableBufferPointer { raw -> Int32 in
+            guard let base = raw.baseAddress else { return -1 }
+            return mpv_shim_get_property_string(ctx, name, base, Int32(raw.count))
+        }
+        let text: String
+        if rc == 0 {
+            text = buffer.withUnsafeBufferPointer { raw in
+                guard let base = raw.baseAddress else { return "" }
+                return String(cString: base)
+            }
+        } else {
+            text = ""
+        }
+        return (text, rc)
+    }
+
+    private func propertiesLine(_ ctx: UnsafeMutableRawPointer) -> String {
+        Self.watchedProperties.map { name in
+            let (text, rc) = readProperty(ctx, name)
+            return "\(name)=\(text) rc=\(rc)"
+        }.joined(separator: " ")
+    }
+
+    private func logProperties(_ ctx: UnsafeMutableRawPointer, _ label: String) {
+        NavDiagnostics.shared.log("mpv-prop", "\(label) \(propertiesLine(ctx))")
+    }
+
+    private func schedulePropertyShots(_ label: String) {
+        let now = Date()
+        propertyShots.append((due: now.addingTimeInterval(0.10), label: "\(label) +100ms"))
+        propertyShots.append((due: now.addingTimeInterval(0.50), label: "\(label) +500ms"))
+        if propertyShots.count > 24 {
+            propertyShots.removeFirst(propertyShots.count - 24)
+        }
+    }
+
+    private func flushPropertyShots(_ ctx: UnsafeMutableRawPointer) {
+        if propertyShots.isEmpty { return }
+        let now = Date()
+        var keep: [(due: Date, label: String)] = []
+        for shot in propertyShots {
+            if shot.due <= now {
+                logProperties(ctx, shot.label)
+            } else {
+                keep.append(shot)
+            }
+        }
+        propertyShots = keep
+    }
+
+    private static func describe(_ command: TransportCommand) -> String {
+        switch command {
+        case .pause:
+            return "pause"
+        case .play(let rate):
+            return "play(\(rate))"
+        case .seek(let time):
+            return "seek(\(timestamp(time)))"
+        case .reposition(let time):
+            return "reposition(\(timestamp(time)))"
+        case .frameStep(let frames):
+            return "frameStep(\(frames))"
+        }
     }
 
     private func tearDownLocked() {
@@ -291,5 +577,11 @@ internal enum MPVLibrary {
         }
         candidates.append(name)
         return candidates.first { $0 == name || exists($0) } ?? name
+    }
+}
+
+extension MPVEngine {
+    fileprivate static func timestamp(_ time: TimeInterval) -> String {
+        String(format: "%.6f", time)
     }
 }

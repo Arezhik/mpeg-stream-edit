@@ -73,6 +73,7 @@ final class PlaybackPaceTests: XCTestCase {
         var delivery = SnapshotDelivery()
         var loaded = EngineSnapshot(time: 0, duration: 0, fps: 29.97)
         loaded.fileLoaded = true
+        loaded.demuxerStartTime = 10.5
         var tick = EngineSnapshot(time: 1.25, duration: 1800, fps: 0)
         tick.audioPlayable = true
         XCTAssertTrue(delivery.offer(loaded))
@@ -84,6 +85,7 @@ final class PlaybackPaceTests: XCTestCase {
         XCTAssertEqual(merged?.time, 1.25)
         XCTAssertEqual(merged?.duration, 1800)
         XCTAssertEqual(merged?.fps, 29.97)
+        XCTAssertEqual(merged?.demuxerStartTime, 10.5)
         XCTAssertNil(delivery.take())
     }
 

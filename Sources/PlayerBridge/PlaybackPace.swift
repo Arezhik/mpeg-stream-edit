@@ -138,6 +138,9 @@ struct SnapshotDelivery {
             merged.displayWidth = older.displayWidth
             merged.displayHeight = older.displayHeight
         }
+        if merged.demuxerStartTime == nil {
+            merged.demuxerStartTime = older.demuxerStartTime
+        }
         return merged
     }
 }

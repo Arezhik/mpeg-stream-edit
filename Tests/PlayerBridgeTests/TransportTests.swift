@@ -16,10 +16,75 @@ final class TransportTests: XCTestCase {
         XCTAssertEqual(clock.handle(.l), .play(rate: 8))
     }
 
-    func testJFromForwardRestartsAtReverse1x() {
+    /// Was `testJFromForwardRestartsAtReverse1x`: J at 4x used to flip to -1x.
+    /// Opposite direction now halves until it crosses 1x.
+    func testJFromForwardHalvesBeforeReverse() {
         var clock = PlaybackClock(rate: 4)
+        XCTAssertEqual(clock.handle(.j), .play(rate: 2))
+        XCTAssertEqual(clock.handle(.j), .play(rate: 1))
         XCTAssertEqual(clock.handle(.j), .play(rate: -1))
         XCTAssertEqual(clock.handle(.j), .play(rate: -2))
+    }
+
+    func testOppositeDirectionHalvesThrough8x() {
+        var clock = PlaybackClock()
+        for rate in [1.0, 2, 4, 8, 8] {
+            XCTAssertEqual(clock.handle(.l), .play(rate: rate))
+        }
+        for rate in [4.0, 2, 1, -1, -2, -4, -8, -8] {
+            XCTAssertEqual(clock.handle(.j), .play(rate: rate))
+        }
+        for rate in [-4.0, -2, -1, 1] {
+            XCTAssertEqual(clock.handle(.l), .play(rate: rate))
+        }
+    }
+
+    func testKeyframeClockReconcile() {
+        let raw = [12.0, 12.5, 13.0]
+        let shifted = KeyframeClock.reconcile(
+            raw: raw,
+            probeOffset: 10,
+            probeStart: 10,
+            demuxerStart: 11
+        )
+        XCTAssertTrue(shifted.applied)
+        XCTAssertEqual(shifted.times, [1.0, 1.5, 2.0])
+
+        let close = KeyframeClock.reconcile(
+            raw: raw,
+            probeOffset: 10,
+            probeStart: 10,
+            demuxerStart: 10.01
+        )
+        XCTAssertFalse(close.applied)
+        XCTAssertEqual(close.times, [2.0, 2.5, 3.0])
+
+        let relative = KeyframeClock.reconcile(
+            raw: [0, 0.5, 1],
+            probeOffset: 0,
+            probeStart: 10,
+            demuxerStart: 12
+        )
+        XCTAssertFalse(relative.applied)
+        XCTAssertEqual(relative.times, [0, 0.5, 1])
+
+        let missing = KeyframeClock.reconcile(
+            raw: raw,
+            probeOffset: 10,
+            probeStart: 10,
+            demuxerStart: nil
+        )
+        XCTAssertFalse(missing.applied)
+        XCTAssertEqual(missing.times, [2.0, 2.5, 3.0])
+
+        let infinite = KeyframeClock.reconcile(
+            raw: raw,
+            probeOffset: 10,
+            probeStart: 10,
+            demuxerStart: TimeInterval.infinity
+        )
+        XCTAssertFalse(infinite.applied)
+        XCTAssertEqual(infinite.times, [2.0, 2.5, 3.0])
     }
 
     func testKAndSpacePause() {

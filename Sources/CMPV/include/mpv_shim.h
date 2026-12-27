@@ -29,6 +29,10 @@ typedef struct mpv_shim_snapshot {
     int has_size;
     double audio_pts;
     int has_audio;
+    /* mpv demuxer-start-time. has_demuxer_start is 1 only when the read
+       succeeds and the value is finite. Existing fields stay in place. */
+    double demuxer_start_time;
+    int has_demuxer_start;
 } mpv_shim_snapshot;
 
 int mpv_shim_open(const char *path);
@@ -44,6 +48,21 @@ int mpv_shim_set_option_string(void *ctx, const char *name, const char *value);
 int mpv_shim_set_double(void *ctx, const char *name, double value);
 int mpv_shim_set_flag(void *ctx, const char *name, int value);
 int mpv_shim_command(void *ctx, const char *a0, const char *a1, const char *a2, const char *a3);
+
+/* Diagnostic reads. Do not change playback. MPV_FORMAT_STRING is format 1.
+   Writes "" on failure. Returns the mpv code, or a negative value if the
+   symbol or arguments are missing. */
+int mpv_shim_get_property_string(void *ctx, const char *name, char *out, int out_size);
+int mpv_shim_set_property_string(void *ctx, const char *name, const char *value);
+
+/* Wraps mpv_request_log_messages. Negative if the symbol is missing. */
+int mpv_shim_request_log_messages(void *ctx, const char *min_level);
+
+/* Filled when mpv_shim_poll sees MPV_EVENT_LOG_MESSAGE (event id 2).
+   Valid until the next poll. Never NULL. */
+const char *mpv_shim_last_log_prefix(void);
+const char *mpv_shim_last_log_level(void);
+const char *mpv_shim_last_log_text(void);
 
 int mpv_shim_snapshot_get(void *ctx, mpv_shim_snapshot *out);
 int mpv_shim_poll(void *ctx, double timeout, mpv_shim_event *out);

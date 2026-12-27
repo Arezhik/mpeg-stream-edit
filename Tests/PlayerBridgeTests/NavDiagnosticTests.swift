@@ -1,0 +1,285 @@
+import Foundation
+import XCTest
+@testable import PlayerBridge
+import ProcessRunner
+
+/// Temporary harness. Skips unless `MPV_DIAG_FILE` points at a real MPEG file.
+final class NavDiagnosticTests: XCTestCase {
+    func testNavigationDiagnosticMatrix() async throws {
+        guard let path = ProcessInfo.processInfo.environment["MPV_DIAG_FILE"], !path.isEmpty else {
+            throw XCTSkip("MPV_DIAG_FILE not set")
+        }
+        #if os(macOS)
+        try await NavMatrix.run(file: path)
+        #else
+        throw XCTSkip("MPV_DIAG_FILE is set but the matrix runs on macOS with libmpv")
+        #endif
+    }
+}
+
+#if os(macOS)
+private enum NavMatrix {
+    static func run(file: String) async throws {
+        guard FileManager.default.fileExists(atPath: file) else {
+            XCTFail("MPV_DIAG_FILE is missing: \(file)")
+            return
+        }
+        guard let tools = ToolLocator.locate(
+            resourceDirectory: Bundle.main.resourceURL,
+            exists: { FileManager.default.isExecutableFile(atPath: $0) }
+        ) else {
+            XCTFail("ffprobe was not found")
+            return
+        }
+
+        let report = try await FFprobeService(executable: tools.ffprobe).probeReport(path: file)
+        let diag = report.diagnostics
+        var lines: [String] = []
+        var table: [String] = ["trial\tcommand\tbefore\tafter@1s\tverdict"]
+        func keep(_ line: String) { lines.append(line) }
+
+        keep("engine=MPVEngine vo=libmpv render=software. No headless vo=null path on this type.")
+        keep("GOP targets use GOPStep.previous/next. Each target is issued twice: stepBack (video-sync=desync, hr-seek-framedrop=no) and seek absolute+exact. PlayerModel.stepGOP was not constructed; it would start a second core.")
+        keep(diag.summary)
+        print(diag.summary)
+
+        let fps = diag.videoFrameRate ?? 29.97
+        let frame = 1.0 / max(fps, 1)
+        let engine = MPVEngine()
+        let box = SnapshotBox()
+        engine.onSnapshot = { box.store($0) }
+        var changedHW = false
+        defer {
+            if changedHW {
+                _ = engine.diagnosticSet("hwdec", "no")
+            }
+            engine.shutdown()
+        }
+        engine.start()
+        engine.load(path: file)
+
+        let opened = wait(seconds: 20) { box.loaded || box.failed != nil }
+        if let message = box.failed {
+            XCTFail("mpv failed to open: \(message)")
+            return
+        }
+        guard opened else {
+            XCTFail("mpv did not open \(file)")
+            return
+        }
+
+        engine.perform(.pause)
+        _ = wait(seconds: 2) { !engine.diagnosticProperty("time-pos").isEmpty || box.duration > 0 }
+        let duration = (diag.formatDuration ?? 0) > 0 ? (diag.formatDuration ?? 0) : box.duration
+        let origin = parkedOrigin(duration: duration)
+        engine.perform(.seek(origin))
+        settle(engine)
+        let settled = parse(engine.diagnosticProperty("time-pos")) ?? origin
+        let playback = engine.diagnosticProperty("playback-time")
+        let demuxerStartText = engine.diagnosticProperty("demuxer-start-time")
+        let hwdec = engine.diagnosticProperty("hwdec-current")
+        let seekOffset = engine.diagnosticProperty("hr-seek-demuxer-offset")
+        keep("settled time-pos=\(settled) playback-time=\(playback) demuxer-start-time=\(demuxerStartText) hwdec-current=\(hwdec) hr-seek-demuxer-offset=\(seekOffset) origin=\(origin) fps=\(fps)")
+        print("settled time-pos=\(settled) playback-time=\(playback) demuxer-start-time=\(demuxerStartText) hwdec-current=\(hwdec) hr-seek-demuxer-offset=\(seekOffset)")
+
+        func park() -> Double {
+            engine.perform(.pause)
+            engine.perform(.seek(settled))
+            settle(engine)
+            return parse(engine.diagnosticProperty("time-pos")) ?? settled
+        }
+
+        func trial(_ name: String, command: String, body: () -> Void) {
+            let before = park()
+            body()
+            let samples = poll(engine)
+            let after = samples.compactMap { parse($0.timePos) }.last
+            let result = verdict(before: before, samples: samples, frame: frame)
+            let afterText = after.map { String(format: "%.6f", $0) } ?? "nil"
+            let row = "\(name)\t\(command)\t\(String(format: "%.6f", before))\t\(afterText)\t\(result)"
+            table.append(row)
+            print(row)
+            keep(row)
+            for sample in samples {
+                keep("  t=\(String(format: "%.3f", sample.at)) time-pos=\(sample.timePos) playback-time=\(sample.playback)")
+            }
+        }
+
+        let into = FrameBackStep.seekSource(frameStart: max(0, settled - frame), frameEnd: settled, fps: fps)
+        trial("a-stepBack", "stepBack absolute+exact \(stamp(into)) video-sync=desync") {
+            engine.stepBack(to: into)
+        }
+        trial("b-relative-1", "seek \(stamp(-frame)) relative+exact") {
+            _ = engine.diagnosticCommand(["seek", stamp(-frame), "relative+exact"])
+        }
+        trial("b-relative-2", "seek \(stamp(-2 * frame)) relative+exact") {
+            _ = engine.diagnosticCommand(["seek", stamp(-2 * frame), "relative+exact"])
+        }
+        trial("c-frame-back-step", "frame-back-step") {
+            _ = engine.diagnosticCommand(["frame-back-step"])
+        }
+
+        changedHW = true
+        let previousHW = engine.diagnosticProperty("hwdec-current")
+        let hwRC = engine.diagnosticSet("hwdec", "no")
+        keep("trial d set hwdec=no rc=\(hwRC) previous=\(previousHW)")
+        let previousFrame = max(0, settled - frame)
+        trial("d-hwdec-no", "hwdec=no seek \(stamp(previousFrame)) absolute+exact") {
+            _ = engine.diagnosticCommand(["seek", stamp(previousFrame), "absolute+exact"])
+        }
+        let restoreRC = engine.diagnosticSet("hwdec", "no")
+        changedHW = false
+        keep("restored hwdec=no rc=\(restoreRC)")
+
+        func gopTrial(_ name: String, command: String, body: () -> Void) {
+            trial(name, command: command, body: body)
+            let sync = engine.diagnosticProperty("video-sync")
+            let line = "\(name) video-sync=\(sync)"
+            keep(line)
+            print(line)
+        }
+
+        if let rebased = GOPStep.previous(before: settled, keyframes: diag.rebasedKeyframes) {
+            gopTrial("gop-rebased-stepBack", "stepBack absolute+exact \(stamp(rebased)) video-sync=desync hr-seek-framedrop=no") {
+                engine.stepBack(to: rebased)
+            }
+            gopTrial("gop-rebased", "seek \(stamp(rebased)) absolute+exact rebased-keyframe") {
+                _ = engine.diagnosticCommand(["seek", stamp(rebased), "absolute+exact"])
+            }
+        } else {
+            keep("gop-rebased skipped: no previous rebased keyframe before \(settled)")
+            print("gop-rebased\tskipped\t\t\tno-keyframe")
+        }
+
+        let demuxerStart = parse(demuxerStartText) ?? diag.formatStartTime ?? 0
+        let absoluteNow = settled + (demuxerStart > 0.001 ? demuxerStart : diag.rebaseOffset)
+        if let raw = GOPStep.previous(before: absoluteNow, keyframes: diag.rawKeyframes) {
+            let adjusted = raw - demuxerStart
+            keep("gop-raw rawPTS=\(raw) demuxer-start-time=\(demuxerStart) adjusted=\(adjusted)")
+            gopTrial("gop-raw-adjusted-stepBack", "stepBack absolute+exact \(stamp(adjusted)) video-sync=desync hr-seek-framedrop=no") {
+                engine.stepBack(to: adjusted)
+            }
+            gopTrial("gop-raw-adjusted", "seek \(stamp(adjusted)) absolute+exact raw-pts-minus-demuxer-start") {
+                _ = engine.diagnosticCommand(["seek", stamp(adjusted), "absolute+exact"])
+            }
+        } else {
+            keep("gop-raw skipped: no previous raw keyframe before absolute \(absoluteNow)")
+            print("gop-raw-adjusted\tskipped\t\t\tno-keyframe")
+        }
+
+        keep("")
+        keep("summary")
+        for row in table { keep(row) }
+        let url = NavDiagnostics.diagnosticReportURL()
+        let directory = url.deletingLastPathComponent()
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try lines.joined(separator: "\n").appending("\n").write(to: url, atomically: true, encoding: .utf8)
+            print("wrote \(url.path)")
+        } catch {
+            XCTFail("could not write \(url.path): \(error)")
+        }
+    }
+
+    private static func parkedOrigin(duration: TimeInterval) -> TimeInterval {
+        if duration > 1 {
+            return min(30, max(1, duration * 0.25))
+        }
+        return 1
+    }
+
+    private static func settle(_ engine: MPVEngine) {
+        Thread.sleep(forTimeInterval: 0.2)
+        let deadline = Date().addingTimeInterval(3)
+        var last = engine.diagnosticProperty("time-pos")
+        var stable = 0
+        while Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.05)
+            let now = engine.diagnosticProperty("time-pos")
+            let seeking = engine.diagnosticProperty("seeking")
+            if now == last, !now.isEmpty, seeking == "no" || seeking.isEmpty {
+                stable += 1
+                if stable >= 3 { return }
+            } else {
+                stable = 0
+            }
+            last = now
+        }
+    }
+
+    private static func poll(_ engine: MPVEngine) -> [(at: TimeInterval, timePos: String, playback: String)] {
+        var samples: [(at: TimeInterval, timePos: String, playback: String)] = []
+        let start = Date()
+        while Date().timeIntervalSince(start) < 1.02 {
+            let timePos = engine.diagnosticProperty("time-pos")
+            let playback = engine.diagnosticProperty("playback-time")
+            samples.append((Date().timeIntervalSince(start), timePos, playback))
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        return samples
+    }
+
+    private static func verdict(before: Double, samples: [(at: TimeInterval, timePos: String, playback: String)], frame: Double) -> String {
+        let values = samples.compactMap { parse($0.timePos) }
+        guard let final = values.last else { return "no-time-pos" }
+        let slack = frame * 0.5
+        let wentBack = values.contains { $0 < before - slack }
+        if wentBack && final >= before - slack { return "snapped-forward" }
+        if final < before - slack { return "backward" }
+        if final > before + slack { return "forward" }
+        return "stayed"
+    }
+
+    private static func parse(_ text: String) -> Double? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed == "none" { return nil }
+        return Double(trimmed)
+    }
+
+    private static func stamp(_ time: TimeInterval) -> String {
+        String(format: "%.6f", time)
+    }
+
+    private static func wait(seconds: TimeInterval, until ready: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline {
+            if ready() { return true }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        return ready()
+    }
+}
+
+private final class SnapshotBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var failedMessage: String?
+    private var sawFile = false
+    private var durationValue = 0.0
+
+    func store(_ snapshot: EngineSnapshot) {
+        lock.lock()
+        defer { lock.unlock() }
+        if let message = snapshot.failedMessage { failedMessage = message }
+        if snapshot.fileLoaded { sawFile = true }
+        if snapshot.duration > 0 { durationValue = snapshot.duration }
+    }
+
+    var failed: String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return failedMessage
+    }
+
+    var loaded: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return sawFile
+    }
+
+    var duration: TimeInterval {
+        lock.lock()
+        defer { lock.unlock() }
+        return durationValue
+    }
+}
+#endif
