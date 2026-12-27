@@ -39,10 +39,18 @@ public struct PlaybackClock: Equatable, Sendable {
             rate = 0
             return .pause
         case .l:
-            rate = rate > 0 && rate < 8 ? min(8, rate * 2) : 1
+            if rate > 0 {
+                rate = min(8, rate * 2)
+            } else {
+                rate = 1
+            }
             return .play(rate: rate)
         case .j:
-            rate = rate < 0 && rate > -8 ? max(-8, rate * 2) : -1
+            if rate < 0 {
+                rate = max(-8, rate * 2)
+            } else {
+                rate = -1
+            }
             return .play(rate: rate)
         case .space:
             if rate == 0 {
@@ -91,6 +99,87 @@ public struct PlaybackClock: Equatable, Sendable {
         if duration > 0 && next > duration { next = duration }
         time = next
         return .frameStep(frames)
+    }
+}
+
+/// Left/Right step one frame. Up moves toward the start, Down toward the end.
+/// macOS virtual key codes: 123 left, 124 right, 125 down, 126 up, 115 home, 119 end.
+/// Direction is the one confirmed for #19 (toward the start / toward the end).
+public enum ArrowKeys {
+    public static func transport(_ keyCode: UInt16) -> TransportKey? {
+        switch keyCode {
+        case 123: return .stepBack
+        case 124: return .stepForward
+        case 125: return .gopForward
+        case 126: return .gopBack
+        case 115: return .jumpStart
+        case 119: return .jumpEnd
+        default: return nil
+        }
+    }
+}
+
+/// Where a backward frame step must seek so the picture actually changes.
+///
+/// `frame-back-step` is `frame-step -1 seek` (mpv manual). With `deinterlace`
+/// and the default `--hr-seek-framedrop=yes`, that seek skips the target frame
+/// and stays on the frame it left. Seeking to the previous frame's start PTS
+/// does the same. A point inside the previous frame is still that frame, and
+/// it is far enough from the one we left that a stale `time-pos` is not "close".
+public enum FrameBackStep {
+    /// Fraction of the frame duration past its start. Not the boundary.
+    public static let intoFrame = 0.35
+
+    /// `frameStart` is the source time of the frame to show. `frameEnd` is the
+    /// source time of the frame being left. Returns a seek time in `[frameStart, frameEnd)`.
+    public static func seekSource(frameStart: TimeInterval, frameEnd: TimeInterval, fps: Double) -> TimeInterval {
+        let frame = 1.0 / max(fps, 1)
+        let start = max(0, frameStart)
+        let end = frameEnd > start ? frameEnd : start + frame
+        let span = end - start
+        let into = start + min(frame * intoFrame, span * intoFrame)
+        let cap = end - min(frame * 0.05, span * 0.05)
+        if into <= start { return start }
+        return min(into, max(start, cap))
+    }
+}
+
+/// Ignores `time-pos` samples that have not caught up with a step or seek.
+/// A 0.2 s window is wider than one frame, so a one-frame step must also reject
+/// samples still on the frame that was left (mpv #15253, IINA #5491).
+public struct StepHold: Equatable, Sendable {
+    public var expected: TimeInterval
+    public var tolerance: TimeInterval
+    /// Samples at or after this source time are still the frame we left.
+    public var rejectAtOrAfter: TimeInterval?
+    public var until: Date
+
+    public enum Decision: Equatable, Sendable {
+        case ignore
+        case landed
+        case giveUp
+    }
+
+    public init(
+        expected: TimeInterval,
+        tolerance: TimeInterval,
+        rejectAtOrAfter: TimeInterval? = nil,
+        until: Date
+    ) {
+        self.expected = expected
+        self.tolerance = tolerance
+        self.rejectAtOrAfter = rejectAtOrAfter
+        self.until = until
+    }
+
+    public func decision(sourceTime: TimeInterval, now: Date) -> Decision {
+        if let ceiling = rejectAtOrAfter, sourceTime >= ceiling {
+            return now >= until ? .giveUp : .ignore
+        }
+        if abs(sourceTime - expected) <= tolerance {
+            return .landed
+        }
+        return now >= until ? .giveUp : .ignore
     }
 }
 

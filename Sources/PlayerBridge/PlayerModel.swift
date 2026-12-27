@@ -56,8 +56,12 @@ public final class PlayerModel {
     private var pendingPause = false
     private var jumpTarget: TimelinePoint?
     private var jumpMisses = 0
-    private var holdPlayheadUntil = Date.distantPast
-    private var heldSource: TimeInterval = 0
+    private var playheadHold: StepHold?
+    /// Timeline time of a backward frame step. Polls inside that frame must not
+    /// walk the clock off the frame grid (the seek lands inside the frame).
+    private var pinnedFrameTimeline: TimeInterval?
+    /// `stepBack` leaves mpv on `video-sync=desync`. Play must seek here first.
+    private var resumeAnchored = false
     private var scrubbing = false
     private var scrubTarget: TimeInterval?
     private var scrubArmed = false
@@ -138,7 +142,9 @@ public final class PlayerModel {
         markNote = nil
         jumpTarget = nil
         jumpMisses = 0
-        holdPlayheadUntil = .distantPast
+        playheadHold = nil
+        pinnedFrameTimeline = nil
+        resumeAnchored = false
         scrubbing = false
         scrubGesture.end()
         scrubTarget = nil
@@ -181,6 +187,7 @@ public final class PlayerModel {
             break
         }
         scrubbing = false
+        let before = clock.time
         let command = clock.handle(key)
         shuttleRate = clock.rate
         switch command {
@@ -188,13 +195,28 @@ public final class PlayerModel {
             seek(timeline: timelineTime, pausing: true)
         case .play:
             scrubbing = false
-            holdPlayheadUntil = .distantPast
-            engine.perform(command)
+            playheadHold = nil
+            pinnedFrameTimeline = nil
+            if resumeAnchored {
+                resumeAnchored = false
+                let source = timeline.point(at: clock.time)?.sourceTime ?? clock.time
+                engine.play(rate: clock.rate, anchoredAt: source)
+            } else {
+                engine.perform(command)
+            }
         case .pause, .reposition:
             engine.perform(command)
-        case .frameStep:
-            time = clock.time
-            engine.perform(command)
+        case .frameStep(let frames):
+            if frames < 0 {
+                guard clock.time < before else { return }
+                stepBackwardFrame(leftTimeline: before)
+            } else {
+                time = clock.time
+                pinnedFrameTimeline = nil
+                playheadHold = nil
+                resumeAnchored = false
+                engine.perform(command)
+            }
         }
     }
 
@@ -227,7 +249,7 @@ public final class PlayerModel {
             clock.time = clamped
         }
         scrubbing = true
-        holdPlayhead(source: timeline.point(at: clamped)?.sourceTime ?? clamped)
+        holdPlayhead(source: timeline.point(at: clamped)?.sourceTime ?? clamped, behind: nil)
         jumpTarget = nil
         time = clock.time
         scrubTarget = clamped
@@ -353,7 +375,11 @@ public final class PlayerModel {
                 pendingSourceTime = nil
                 noteDuration(snapshot.duration)
                 if pendingPause {
-                    engine.perform(.seek(pending))
+                    if resumeAnchored {
+                        engine.stepBack(to: pending)
+                    } else {
+                        engine.perform(.seek(pending))
+                    }
                 } else {
                     engine.perform(.reposition(pending))
                 }
@@ -501,12 +527,29 @@ public final class PlayerModel {
             return
         }
 
-        if shuttleRate == 0, Date() < holdPlayheadUntil {
-            if case .inside(let point) = result, abs(sourceTime - heldSource) < 0.2 {
-                holdPlayheadUntil = .distantPast
-                show(point)
+        if shuttleRate == 0, let hold = playheadHold {
+            switch hold.decision(sourceTime: sourceTime, now: Date()) {
+            case .ignore:
+                return
+            case .landed:
+                if pinnedFrameTimeline != nil {
+                    if var hold = playheadHold {
+                        hold.until = Date().addingTimeInterval(0.4)
+                        playheadHold = hold
+                    }
+                    if case .inside(let point) = result {
+                        show(point)
+                    }
+                    return
+                }
+                playheadHold = nil
+                if case .inside(let point) = result {
+                    show(point)
+                }
+                return
+            case .giveUp:
+                playheadHold = nil
             }
-            return
         }
 
         switch result {
@@ -537,6 +580,17 @@ public final class PlayerModel {
             duration = span
         }
         clock.time = point.timelineTime
+        if shuttleRate == 0, let pinned = pinnedFrameTimeline {
+            let frame = 1.0 / max(fps, 1)
+            if abs(point.timelineTime - pinned) < frame * 0.85 {
+                clock.time = pinned
+                activeSegmentID = point.segmentID
+                if time != pinned { time = pinned }
+                return
+            }
+            pinnedFrameTimeline = nil
+            clock.time = point.timelineTime
+        }
         if !paced || PlayheadCadence.shouldPublish(from: time, to: point.timelineTime, fps: fps) {
             if time != point.timelineTime {
                 time = point.timelineTime
@@ -553,10 +607,16 @@ public final class PlayerModel {
         guard let point = timeline.point(at: target) else { return }
         duration = total
         clock.duration = total
+        pinnedFrameTimeline = nil
         if pausing {
             shuttleRate = 0
+            let leftSource = timeline.point(at: time)?.sourceTime
             _ = clock.seek(to: point.timelineTime)
-            holdPlayhead(source: point.sourceTime)
+            let ceiling = leftSource.flatMap { old in
+                point.sourceTime + 0.05 < old ? old - 0.04 : nil
+            }
+            holdPlayhead(source: point.sourceTime, behind: ceiling)
+            resumeAnchored = ceiling != nil
         } else {
             clock.time = point.timelineTime
         }
@@ -578,15 +638,50 @@ public final class PlayerModel {
             return
         }
         if pausing {
-            engine.perform(.seek(point.sourceTime))
+            if resumeAnchored {
+                engine.stepBack(to: point.sourceTime)
+            } else {
+                engine.perform(.seek(point.sourceTime))
+            }
         } else {
             engine.perform(.reposition(point.sourceTime))
         }
     }
 
-    private func holdPlayhead(source: TimeInterval) {
-        heldSource = source
-        holdPlayheadUntil = Date().addingTimeInterval(2)
+    /// Left arrow. The clock has already moved to the previous timeline frame.
+    private func stepBackwardFrame(leftTimeline: TimeInterval) {
+        let frame = 1.0 / max(fps, 1)
+        let landedTimeline = clock.time
+        guard let start = timeline.point(at: landedTimeline) else {
+            time = landedTimeline
+            return
+        }
+        let leftSource = timeline.point(at: leftTimeline)?.sourceTime ?? (start.sourceTime + frame)
+        let seekSource = FrameBackStep.seekSource(frameStart: start.sourceTime, frameEnd: leftSource, fps: fps)
+        time = landedTimeline
+        shuttleRate = 0
+        resumeAnchored = true
+        pinnedFrameTimeline = landedTimeline
+        jumpTarget = nil
+        jumpMisses = 0
+        let ceiling = max(seekSource + frame * 0.05, leftSource - frame * 0.15)
+        playheadHold = StepHold(
+            expected: seekSource,
+            tolerance: frame * 0.5,
+            rejectAtOrAfter: ceiling,
+            until: Date().addingTimeInterval(1.5)
+        )
+        engine.stepBack(to: seekSource)
+    }
+
+    private func holdPlayhead(source: TimeInterval, behind: TimeInterval?) {
+        let tolerance = behind.map { max(0.2, $0 - source) } ?? 0.2
+        playheadHold = StepHold(
+            expected: source,
+            tolerance: tolerance,
+            rejectAtOrAfter: behind,
+            until: Date().addingTimeInterval(2)
+        )
     }
 
     private func flushScrub() {

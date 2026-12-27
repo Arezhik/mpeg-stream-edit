@@ -322,13 +322,10 @@ private final class KeyTarget: @unchecked Sendable {
     }
 
     private static func action(keyCode: UInt16, characters: String?, repeated: Bool) -> Action? {
+        if let key = ArrowKeys.transport(keyCode) {
+            return .transport(key)
+        }
         switch keyCode {
-        case 123: return .transport(.stepBack)
-        case 124: return .transport(.stepForward)
-        case 125: return .transport(.gopBack)
-        case 126: return .transport(.gopForward)
-        case 115: return .transport(.jumpStart)
-        case 119: return .transport(.jumpEnd)
         case 49: return repeated ? nil : .transport(.space)
         case 51, 117: return .deleteSelection
         default: break

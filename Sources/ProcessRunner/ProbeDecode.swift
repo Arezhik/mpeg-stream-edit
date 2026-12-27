@@ -39,6 +39,44 @@ enum ProbeDecode {
         )
     }
 
+    /// `format.start_time` from an ffprobe `-show_format` JSON document.
+    static func startTime(fromJSON json: String) -> TimeInterval? {
+        guard let data = json.data(using: .utf8) else { return nil }
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        guard let format = root["format"] as? [String: Any] else { return nil }
+        guard let time = seconds(format["start_time"]), time.isFinite else { return nil }
+        return time
+    }
+
+    /// Put ffprobe `pts_time` on the same clock as mpv `time-pos`.
+    ///
+    /// mpv `--rebase-start-time` defaults to yes, so `time-pos` is 0 at the
+    /// first presented packet. ffprobe `pts_time` stays absolute. MPEG-TS and
+    /// TiVo files often have a non-zero `format.start_time`, which shifts every
+    /// GOP snap by that offset. An index that already starts near 0 is left
+    /// alone so a relative index is not shifted twice.
+    static func rebasedKeyframeTimes(_ times: [TimeInterval], startTime: TimeInterval?) -> [TimeInterval] {
+        guard let start = startTime, start.isFinite, start > 0.001 else { return times }
+        guard let first = times.first, first.isFinite else { return times }
+        if first + 0.05 < start { return times }
+        var seen = Set<TimeInterval>()
+        var rebased: [TimeInterval] = []
+        for time in times {
+            var value = time - start
+            if value < 0 {
+                if value > -0.05 {
+                    value = 0
+                } else {
+                    continue
+                }
+            }
+            if seen.insert(value).inserted {
+                rebased.append(value)
+            }
+        }
+        return rebased.sorted()
+    }
+
     static func times(from output: String) -> [TimeInterval] {
         output.split(whereSeparator: \.isNewline).compactMap { line in
             let trimmed = line.trimmingCharacters(in: .whitespaces)

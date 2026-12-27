@@ -108,6 +108,24 @@ final class ProcessRunnerTests: XCTestCase {
         XCTAssertFalse(ProbeDecode.sawKeyframeFlags(in: "1.0\n2.5\n"))
     }
 
+    func testStartTimeRebasePutsAbsolutePTSOnThePlayerClock() {
+        let json = """
+        {"format":{"format_name":"mpegts","duration":"12.5","start_time":"1.5","bit_rate":"4000000"},
+         "streams":[]}
+        """
+        let start = ProbeDecode.startTime(fromJSON: json)
+        XCTAssertEqual(start ?? -1, 1.5, accuracy: 0.000_001)
+        XCTAssertEqual(
+            ProbeDecode.rebasedKeyframeTimes([1.5, 2.0, 2.5], startTime: start),
+            [0, 0.5, 1.0]
+        )
+        XCTAssertEqual(ProbeDecode.rebasedKeyframeTimes([0, 0.5, 1.0], startTime: 1.5), [0, 0.5, 1.0])
+        XCTAssertEqual(ProbeDecode.rebasedKeyframeTimes([1.5, 2.0], startTime: 0), [1.5, 2.0])
+        XCTAssertEqual(ProbeDecode.rebasedKeyframeTimes([1.5, 2.0], startTime: nil), [1.5, 2.0])
+        XCTAssertEqual(ProbeDecode.rebasedKeyframeTimes([1.49, 2.0], startTime: 1.5), [0, 0.5])
+        XCTAssertNil(ProbeDecode.startTime(fromJSON: "{\"format\":{}}"))
+    }
+
     func testInvalidProbeJSONThrows() {
         XCTAssertThrowsError(try ProbeDecode.asset(json: "nope", url: URL(fileURLWithPath: "/in.mpg"))) { error in
             XCTAssertEqual(error as? ProbeError, .invalidJSON)

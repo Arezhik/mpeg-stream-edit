@@ -92,16 +92,52 @@ public final class MPVEngine: @unchecked Sendable {
                 _ = mpv_shim_set_flag(ctx, "pause", 0)
             case .seek(let time):
                 _ = mpv_shim_set_flag(ctx, "pause", 1)
-                _ = mpv_shim_command(ctx, "seek", String(time), "absolute+exact", nil)
+                _ = mpv_shim_set_string(ctx, "video-sync", "audio")
+                _ = mpv_shim_command(ctx, "seek", Self.timestamp(time), "absolute+exact", nil)
             case .reposition(let time):
-                _ = mpv_shim_command(ctx, "seek", String(time), "absolute+exact", nil)
+                _ = mpv_shim_command(ctx, "seek", Self.timestamp(time), "absolute+exact", nil)
             case .frameStep(let frames):
                 _ = mpv_shim_set_flag(ctx, "pause", 1)
+                _ = mpv_shim_set_string(ctx, "video-sync", "audio")
                 let name = frames >= 0 ? "frame-step" : "frame-back-step"
                 for _ in 0..<max(1, abs(frames)) {
                     _ = mpv_shim_command(ctx, name, nil, nil, nil)
                 }
             }
+        }
+    }
+
+    /// Show the previous frame.
+    ///
+    /// Not `frame-back-step`. That command seeks (mpv manual: `frame-step -1 seek`)
+    /// and, with `hwdec=auto-copy`, did not present a new picture on MPEG-2
+    /// (issue #12, attempt 2). `deinterlace=auto` plus the default
+    /// `hr-seek-framedrop=yes` also skips the target frame (mpv manual,
+    /// `--hr-seek-framedrop`). Seek inside the previous frame instead, and
+    /// detach `video-sync` so the audio clock cannot pull the picture back.
+    public func stepBack(to sourceTime: TimeInterval) {
+        queue.async {
+            guard let ctx = self.ctx else { return }
+            _ = mpv_shim_set_flag(ctx, "pause", 1)
+            _ = mpv_shim_set_string(ctx, "video-sync", "desync")
+            _ = mpv_shim_set_string(ctx, "hr-seek-framedrop", "no")
+            _ = mpv_shim_command(ctx, "seek", Self.timestamp(sourceTime), "absolute+exact", nil)
+        }
+    }
+
+    /// Play from a source time. Used after `stepBack`, which leaves `video-sync=desync`.
+    /// The seek runs before audio sync is restored so play does not jump to the old clock.
+    public func play(rate: Double, anchoredAt sourceTime: TimeInterval) {
+        queue.async {
+            guard let ctx = self.ctx else { return }
+            let backward = rate < 0
+            _ = mpv_shim_set_flag(ctx, "pause", 1)
+            _ = mpv_shim_command(ctx, "seek", Self.timestamp(sourceTime), "absolute+exact", nil)
+            _ = mpv_shim_set_string(ctx, "video-sync", "audio")
+            _ = mpv_shim_set_string(ctx, "play-dir", backward ? "backward" : "forward")
+            let speed = abs(rate) == 0 ? 1 : abs(rate)
+            _ = mpv_shim_set_double(ctx, "speed", speed)
+            _ = mpv_shim_set_flag(ctx, "pause", 0)
         }
     }
 
@@ -146,6 +182,10 @@ public final class MPVEngine: @unchecked Sendable {
             "input-vo-keyboard": "no",
             "terminal": "no",
             "deinterlace": "auto",
+            // Precise seeks. framedrop=no is required so deinterlace does not
+            // skip the target frame on a backward step (mpv manual).
+            "hr-seek": "yes",
+            "hr-seek-framedrop": "no",
         ]
         for (key, value) in options {
             _ = mpv_shim_set_option_string(ctx, key, value)
@@ -179,6 +219,7 @@ public final class MPVEngine: @unchecked Sendable {
         guard let ctx else { return }
         sawFrame = false
         fileOpen = true
+        _ = mpv_shim_set_string(ctx, "video-sync", "audio")
         _ = mpv_shim_command(ctx, "loadfile", path, "replace", nil)
     }
 
@@ -291,5 +332,11 @@ internal enum MPVLibrary {
         }
         candidates.append(name)
         return candidates.first { $0 == name || exists($0) } ?? name
+    }
+}
+
+extension MPVEngine {
+    fileprivate static func timestamp(_ time: TimeInterval) -> String {
+        String(format: "%.6f", time)
     }
 }

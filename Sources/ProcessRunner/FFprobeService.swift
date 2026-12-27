@@ -32,11 +32,17 @@ public struct FFprobeService: Sendable {
     }
 
     /// Metadata is required. A broken index becomes an empty keyframe list so playback can still start.
+    /// Keyframe PTS is rebased by `format.start_time` when the index is absolute (see `ProbeDecode`).
     public func probe(path: String) async throws -> MediaAsset {
-        let asset = try await probeMetadata(path: path)
+        let listed = try await run([
+            "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", path,
+        ])
+        let asset = try ProbeDecode.asset(json: listed.stdout, url: URL(fileURLWithPath: path))
+        let start = ProbeDecode.startTime(fromJSON: listed.stdout)
         let keyframes: [TimeInterval]
         do {
-            keyframes = try await probeKeyframes(path: path)
+            let raw = try await probeKeyframes(path: path)
+            keyframes = ProbeDecode.rebasedKeyframeTimes(raw, startTime: start)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
