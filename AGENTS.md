@@ -14,6 +14,7 @@ Read this before the first change. Product history is in [docs/HANDOFF.md](docs/
 - `CMPV` — C shim that `dlopen`s libmpv. Keep it thin.
 - `App/` — window, menus, and wiring only. Move anything testable into the package.
 - `swift test` must stay runnable on Linux. If Apple-only code is required, keep it in `App/` or behind `#if canImport(...)` with a Linux-testable path.
+- When editing `#if os(macOS)` files on Linux, manually verify every import, argument label, and enum switch against the target type's definition—Linux does not type-check those blocks.
 
 ## Where you run
 
@@ -27,6 +28,7 @@ Read this before the first change. Product history is in [docs/HANDOFF.md](docs/
 - Swift 6 strict concurrency and warnings-as-errors. Pass both flags on every `swift test` and `swift build`.
 - Never pass a command through `/bin/sh -c`. Arguments are `[String]` to `Process`.
 - Types that cross actor boundaries are `Sendable`.
+- Use copy helpers (e.g. `MediaAsset.replacingKeyframes(_:)`) instead of re-calling multi-field initializers that can silently reset defaulted properties.
 - Stream copy (`-c copy`) is the default. VideoToolbox is a fallback only. No forced conversion.
 - In snaps `.backward`. Out snaps `.forward`. No keyframe in that direction leaves the mark. Do not snap to the nearest keyframe.
 - Timeline time is the concatenation of kept spans. `PlayerModel.time` is timeline time, not the mpv source clock. Removed spans are not part of the timeline.
@@ -42,6 +44,7 @@ Behavior changes in `MediaCore`, `ProcessRunner`, or `PlayerBridge` are test-fir
 
 1. Add or change an XCTest. Use a small generated fixture. Do not commit real media.
 2. Run `scripts/tdd-xctest.sh`. It must fail because the behavior is missing.
+   - For new types, do not create throwaway stub files under `Tests/`; let the failing test or compile-error red in `Tests/` record red.
 3. Edit `Sources` only after that. `.grok/hooks/tdd.json` denies the edit otherwise.
 4. Run `scripts/tdd-xctest.sh` with no `--filter` until it is green.
 

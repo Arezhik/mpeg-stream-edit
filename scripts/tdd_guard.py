@@ -27,6 +27,7 @@ FAIL_CASE = re.compile(r"Test Case '(?:-\[(.+?)\]|(.+?))' failed")
 EXECUTED = re.compile(
     r"Executed (\d+) tests?, with (?:(\d+) tests? skipped and )?(\d+) failures?"
 )
+COMPILE_ERROR = re.compile(r"Tests/.*\.swift:\d+:\d+: error:")
 FD_TO_FD = re.compile(r"\d*>&+\d*")
 FILE_WRITE = re.compile(r">>|(?<![&\d])>|tee\b|sed\s+-[^;&|\n]*\bi|perl\s+-[^;&|\n]*\bi")
 SOURCE_TOKEN = re.compile(r"(?:mpeg-stream-edit/)?Sources/[^\s'\"|;]+?\.swift")
@@ -95,17 +96,48 @@ def write_state(root: Path, state: dict) -> None:
     tmp.replace(path)
 
 
+def failing_test_names(text: str) -> list[str]:
+    """Apple '-[Type method]' or Linux 'Type.method', skipping an empty group."""
+    names: list[str] = []
+    for apple, linux in FAIL_CASE.findall(text):
+        name = apple or linux
+        if name:
+            names.append(name)
+    return names
+
+
 def parse_xctest(text: str) -> dict | None:
+    # swift test prints one summary per target; the last is the suite total.
     matches = list(EXECUTED.finditer(text))
     if not matches:
         return None
     # The first suite can pass while a later one fails. The last summary is the run.
     match = matches[-1]
     failed = int(match.group(3))
-    names = [left or right for left, right in FAIL_CASE.findall(text)]
+    names = failing_test_names(text)
     if failed and not names:
         names = [f"(unnamed:{failed})"]
     return {"total": int(match.group(1)), "failed": failed, "names": names}
+
+
+def tests_compile_red(root: Path, log: str, exit_code: int) -> list[str] | None:
+    """Red for a Tests/ compile error when Tests/ has uncommitted edits.
+
+    A Sources/-only diagnostic, a clean Tests/ tree, and exit code 0 stay unset.
+    """
+    if exit_code == 0:
+        return None
+    locations: list[str] = []
+    for match in COMPILE_ERROR.finditer(log):
+        location = match.group(0).split(": error:", 1)[0].strip()
+        if location and location not in locations:
+            locations.append(location)
+    if not locations:
+        return None
+    # Staged, unstaged, and untracked Tests/**/*.swift all count.
+    if not git_swift(root, "Tests"):
+        return None
+    return locations or ["(compile-error)"]
 
 
 def git_swift(root: Path, prefix: str) -> list[str]:
@@ -137,7 +169,8 @@ def git_swift(root: Path, prefix: str) -> list[str]:
 def record(root: Path, log: str, exit_code: int, full_suite: bool) -> dict:
     parsed = parse_xctest(log)
     now = datetime.now(timezone.utc).isoformat()
-    if parsed is None:
+    compile_names = None if parsed is not None else tests_compile_red(root, log, exit_code)
+    if parsed is None and compile_names is None:
         state = {
             "phase": "none",
             "failing": [],
@@ -147,6 +180,17 @@ def record(root: Path, log: str, exit_code: int, full_suite: bool) -> dict:
             "exitCode": exit_code,
             "recordedAt": now,
             "note": "swift test did not finish an XCTest summary",
+        }
+    elif parsed is None:
+        state = {
+            "phase": "red",
+            "failing": compile_names,
+            "testTreeHash": tree_hash(root / "Tests"),
+            "productionTreeHash": tree_hash(root / "Sources"),
+            "fullSuite": full_suite,
+            "exitCode": exit_code,
+            "recordedAt": now,
+            "note": "Tests/ compile error",
         }
     elif parsed["failed"] > 0:
         state = {
@@ -446,10 +490,39 @@ def self_test() -> int:
         "Executed 2 tests, with 1 failure (1 unexpected) in 0.1 (0.1) seconds\n"
     )
     log_pass = "Executed 2 tests, with 0 failures (0 unexpected) in 0.1 (0.1) seconds\n"
+    log_linux = (
+        "Test Case 'Type.method' failed (0.001 seconds).\n"
+        "Executed 1 test, with 1 failure (1 unexpected) in 0.1 (0.1) seconds\n"
+    )
+    log_skipped = (
+        "Test Case '-[MediaCoreTests.MediaCoreTests testSnap]' failed (0.01 seconds).\n"
+        "Executed 4 tests, with 1 test skipped and 1 failure (1 unexpected) in 0.2 (0.2) seconds\n"
+    )
+    log_skipped_pass = (
+        "Executed 4 tests, with 2 tests skipped and 0 failures (0 unexpected) "
+        "in 0.1 (0.1) seconds\n"
+    )
+    log_multi = (
+        "Test Case '-[FirstTests testOne]' failed (0.001 seconds).\n"
+        "Executed 2 tests, with 1 failure (1 unexpected) in 0.1 (0.1) seconds\n"
+        "Test Case 'Type.method' failed (0.001 seconds).\n"
+        "Executed 3 tests, with 1 test skipped and 1 failure (1 unexpected) in 0.1 (0.1) seconds\n"
+        "Executed 5 tests, with 1 test skipped and 2 failures (2 unexpected) in 0.2 (0.2) seconds\n"
+    )
     parsed = parse_xctest(log_fail)
     assert parsed and parsed["failed"] == 1
-    assert "PlayerBridgeTests.TransportTests testLeft" in parsed["names"]
+    assert parsed["names"] == ["PlayerBridgeTests.TransportTests testLeft"]
     assert parse_xctest(log_pass)["failed"] == 0
+    linux = parse_xctest(log_linux)
+    assert linux and linux["names"] == ["Type.method"] and linux["failed"] == 1
+    skipped = parse_xctest(log_skipped)
+    assert skipped and skipped["total"] == 4 and skipped["failed"] == 1
+    assert skipped["names"] == ["MediaCoreTests.MediaCoreTests testSnap"]
+    skipped_pass = parse_xctest(log_skipped_pass)
+    assert skipped_pass and skipped_pass["failed"] == 0 and skipped_pass["total"] == 4
+    multi = parse_xctest(log_multi)
+    assert multi and multi["total"] == 5 and multi["failed"] == 2
+    assert multi["names"] == ["FirstTests testOne", "Type.method"]
     assert parse_xctest("error: compile failed") is None
 
     tmp = Path(tempfile.mkdtemp(prefix="tdd-guard-"))
@@ -531,6 +604,66 @@ def self_test() -> int:
         }
     )
     assert outside == 0
+
+    def make_repo(prefix: str) -> Path:
+        repo = Path(tempfile.mkdtemp(prefix=prefix))
+        (repo / "Sources").mkdir()
+        (repo / "Tests").mkdir()
+        (repo / "Sources" / "A.swift").write_text("let a = 1\n")
+        (repo / "Tests" / "ATests.swift").write_text("import XCTest\n")
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.name", "t"], cwd=repo, check=True)
+        subprocess.run(["git", "add", "."], cwd=repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "base"], cwd=repo, check=True)
+        return repo
+
+    compile_log = "Tests/ATests.swift:2:5: error: cannot find 'Missing' in scope\n"
+    sources_log = "Sources/A.swift:1:1: error: cannot find 'Missing' in scope\n"
+
+    dirty = make_repo("tdd-guard-compile-")
+    (dirty / "Tests" / "ATests.swift").write_text("import XCTest\nlet x: Missing\n")
+    state = record(dirty, compile_log, 1, True)
+    assert state["phase"] == "red", state
+    assert state["failing"] == ["Tests/ATests.swift:2:5"]
+
+    untracked = make_repo("tdd-guard-untracked-")
+    (untracked / "Tests" / "NewTests.swift").write_text("import XCTest\nlet x: Missing\n")
+    state = record(
+        untracked,
+        "Tests/NewTests.swift:2:1: error: cannot find 'Missing' in scope\n",
+        1,
+        True,
+    )
+    assert state["phase"] == "red", state
+    assert state["failing"] == ["Tests/NewTests.swift:2:1"]
+
+    staged = make_repo("tdd-guard-staged-")
+    (staged / "Tests" / "ATests.swift").write_text("import XCTest\nlet x: Missing\n")
+    subprocess.run(["git", "add", "Tests/ATests.swift"], cwd=staged, check=True)
+    state = record(staged, compile_log, 1, True)
+    assert state["phase"] == "red", state
+    assert state["failing"] == ["Tests/ATests.swift:2:5"]
+
+    sources_only = make_repo("tdd-guard-sources-")
+    (sources_only / "Tests" / "ATests.swift").write_text(
+        "import XCTest\n// dirty, but the diagnostic is only in Sources\n"
+    )
+    state = record(sources_only, sources_log, 1, True)
+    assert state["phase"] == "none", state
+    assert state["failing"] == []
+
+    unchanged = make_repo("tdd-guard-clean-")
+    state = record(unchanged, compile_log, 1, True)
+    assert state["phase"] == "none", state
+    assert state["failing"] == []
+
+    zero_exit = make_repo("tdd-guard-zero-")
+    (zero_exit / "Tests" / "ATests.swift").write_text("import XCTest\nlet x: Missing\n")
+    state = record(zero_exit, compile_log, 0, True)
+    assert state["phase"] == "none", state
+    assert state["failing"] == []
+
     print("tdd-guard self-test passed")
     return 0
 
