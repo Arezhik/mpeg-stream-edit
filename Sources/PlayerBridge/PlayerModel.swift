@@ -81,6 +81,13 @@ public final class PlayerModel {
     private var gopCache = GOPFrameCache()
     /// Source time of the cached frame on screen. Polls stay put until play or scrub.
     private var cachedDisplaySource: TimeInterval?
+    /// Held Left/Right steps. The displayed frame, not mpv's clock, is the base.
+    private var held = HeldStepState(displayedTimeline: 0, displayedSource: 0)
+    private var heldSynced = false
+    private var heldTimeout = 0
+    private var armedHeldRequest: UInt64?
+    private var heldDirection: PausedStepDirection = .forward
+    private var fillGate = GOPFillGate()
     nonisolated private let gopSession = GOPFillSession()
     private var scrubbing = false
     private var scrubTarget: TimeInterval?
@@ -259,30 +266,10 @@ public final class PlayerModel {
                 scheduleGOPFill(reason: "pause", debounce: true)
             }
         case .frameStep(let frames):
-            if shuttleRate == 0, pausedCacheStep(frames: frames, before: before) {
-                return
-            }
-            if frames < 0 {
-                if clock.time >= before {
-                    NavDiagnostics.shared.log(
-                        "nav",
-                        "key=Left before=\(fmt(before)) clock=\(fmt(clock.time)) skipped=clock-did-not-move fps=\(fmt(fps)) \(holdText()) engine=none"
-                    )
-                    return
-                }
-                stepBackwardFrame(leftTimeline: before)
-            } else {
-                let source = timeline.point(at: clock.time)?.sourceTime ?? clock.time
-                NavDiagnostics.shared.log(
-                    "nav",
-                    "key=Right before=\(fmt(before)) targetTimeline=\(fmt(clock.time)) targetSource=\(fmt(source)) fps=\(fmt(fps)) nearby=\(nearbyText(timeline: clock.time, source: source)) \(holdText()) engine=perform(frameStep(\(frames)))"
-                )
-                time = clock.time
-                pinnedFrameTimeline = nil
-                playheadHold = nil
-                resumeAnchored = false
-                engine.perform(command)
-            }
+            clock.time = before
+            time = before
+            guard shuttleRate == 0 else { return }
+            performHeldStep(frames: frames)
         }
     }
 
@@ -459,7 +446,9 @@ public final class PlayerModel {
         scrubGesture.end()
         jumpTarget = nil
         jumpMisses = 0
-        cancelGOPFill(purge: false, reason: "window-close")
+        if effect.cancelsHeldWork {
+            cancelGOPFill(purge: false, reason: "window-close")
+        }
         windowCloseHold = true
         pendingPause = incoming.pausesPendingLoad
         _ = clock.handle(.k)
@@ -738,6 +727,10 @@ public final class PlayerModel {
             branch = "gop-cache"
             return
         }
+        if shuttleRate == 0, held.inFlightRequest != nil {
+            branch = "held-step"
+            return
+        }
         let sourceURL = URL(fileURLWithPath: loadedPath)
         guard let result = timeline.follow(
             sourceURL: sourceURL,
@@ -836,6 +829,12 @@ public final class PlayerModel {
     }
 
     private func seek(timeline timelineTime: TimeInterval, pausing: Bool) {
+        heldTimeout &+= 1
+        _ = held.clear(.seek)
+        heldSynced = false
+        armedHeldRequest = nil
+        _ = fillGate.cancelActive()
+        gopSession.cancel()
         let total = timeline.duration
         guard total > 0 else { return }
         var target = timelineTime
@@ -890,40 +889,6 @@ public final class PlayerModel {
             NavDiagnostics.shared.log("nav-engine", "call=perform(reposition \(fmt(point.sourceTime))) path=\(path)")
             engine.perform(.reposition(point.sourceTime))
         }
-    }
-
-    /// Left arrow. The clock has already moved to the previous timeline frame.
-    private func stepBackwardFrame(leftTimeline: TimeInterval) {
-        let frame = 1.0 / max(fps, 1)
-        let landedTimeline = clock.time
-        guard let start = timeline.point(at: landedTimeline) else {
-            NavDiagnostics.shared.log(
-                "nav",
-                "key=Left before=\(fmt(leftTimeline)) targetTimeline=\(fmt(landedTimeline)) targetSource=nil fps=\(fmt(fps)) engine=none"
-            )
-            time = landedTimeline
-            return
-        }
-        let leftSource = timeline.point(at: leftTimeline)?.sourceTime ?? (start.sourceTime + frame)
-        let seekSource = FrameBackStep.seekSource(frameStart: start.sourceTime, frameEnd: leftSource, fps: fps)
-        time = landedTimeline
-        shuttleRate = 0
-        resumeAnchored = true
-        pinnedFrameTimeline = landedTimeline
-        jumpTarget = nil
-        jumpMisses = 0
-        let ceiling = max(seekSource + frame * 0.05, leftSource - frame * 0.15)
-        playheadHold = StepHold(
-            expected: seekSource,
-            tolerance: frame * 0.5,
-            rejectAtOrAfter: ceiling,
-            until: Date().addingTimeInterval(1.5)
-        )
-        NavDiagnostics.shared.log(
-            "nav",
-            "key=Left before=\(fmt(leftTimeline)) targetTimeline=\(fmt(landedTimeline)) targetSource=\(fmt(start.sourceTime)) seekSource=\(fmt(seekSource)) leftSource=\(fmt(leftSource)) fps=\(fmt(fps)) nearby=\(nearbyText(timeline: landedTimeline, source: start.sourceTime)) \(holdText()) engine=stepBack(\(fmt(seekSource)))"
-        )
-        engine.stepBack(to: seekSource)
     }
 
     private var phaseLabel: String {
@@ -1066,62 +1031,223 @@ public final class PlayerModel {
         return timeline.snapMark(at: timelineTime, direction: direction, asset: asset, fps: fps)
     }
 
-    /// Cache hit draws immediately. A miss returns false so the existing mpv step runs.
-    private func pausedCacheStep(frames: Int, before: TimeInterval) -> Bool {
+    func releaseHeldKey() {
+        held.releaseKey()
+    }
+
+    /// Drops a held step when the video view goes away. Does not pause playback.
+    func endHeldStepping() {
+        heldTimeout &+= 1
+        _ = held.clear(.windowClosed)
+        heldSynced = false
+        armedHeldRequest = nil
+        if let requestID = fillGate.requestID {
+            fillGate.finish(requestID)
+        }
+        gopSession.cancel()
+    }
+
+    /// Cached hits draw immediately. Misses share one decode and coalesce repeats.
+    private func performHeldStep(frames: Int) {
         let direction: PausedStepDirection = frames < 0 ? .backward : .forward
+        heldDirection = direction
+        if !heldSynced || (held.inFlightRequest == nil && held.pendingSource == nil && cachedDisplaySource == nil && abs(held.displayedTimeline - time) > 0.000_5) {
+            let source = cachedDisplaySource ?? timeline.point(at: time)?.sourceTime ?? time
+            let issued = max(held.issuedThrough, fillGate.issuedThrough)
+            held = HeldStepState(displayedTimeline: time, displayedSource: source, issuedThrough: issued)
+            heldSynced = true
+        }
         var cache = gopCache
-        let result = PausedStepNavigator.step(
-            timeline: timeline,
-            timelineTime: before,
+        let prefetchInFlight: (requestID: UInt64, window: ClosedRange<TimeInterval>)?
+        if let requestID = fillGate.requestID, let window = fillGate.window {
+            prefetchInFlight = (requestID: requestID, window: window)
+        } else {
+            prefetchInFlight = nil
+        }
+        let effect = held.press(
             direction: direction,
+            timeline: timeline,
             fps: fps,
             cache: &cache,
             keyframes: asset?.keyframes ?? [],
-            sourceDuration: asset?.duration ?? duration
+            sourceDuration: asset?.duration ?? duration,
+            knownFrames: cache.sourceTimes(),
+            decoderFailed: false,
+            prefetchInFlight: prefetchInFlight
         )
         gopCache = cache
-        guard case .hit(let cachedFrame, let point) = result else {
-            if case .miss(let target, _) = result {
-                NavDiagnostics.shared.log(
-                    "gop-cache",
-                    "miss source=\(fmt(target.sourceTime)) timeline=\(fmt(target.timelineTime)) fallback=mpv"
-                )
-                scheduleGOPFill(around: target.sourceTime, reason: "miss", debounce: false)
-            }
-            return false
+        guard let effect else { return }
+        if let cancel = held.cancelledFill {
+            fillGate.finish(cancel)
+            armedHeldRequest = nil
+            gopSession.cancel()
         }
-        clock.time = point.timelineTime
-        time = point.timelineTime
+        switch effect {
+        case .show(let frame, let timelineTime, let prefetch):
+            presentHeld(frame, timelineTime: timelineTime, prefetch: prefetch, direction: direction)
+        case .startDecode(let requestID, let window, let target, let timelineTime):
+            NavDiagnostics.shared.log(
+                "gop-cache",
+                "miss source=\(fmt(target)) timeline=\(fmt(timelineTime)) request=\(requestID) fallback=pending"
+            )
+            scheduleGOPFill(around: target, reason: "miss", debounce: false, requestID: requestID, fixedWindow: window)
+            armHeldTimeout(requestID)
+        case .reuseDecode(let requestID, let target, let timelineTime):
+            NavDiagnostics.shared.log(
+                "gop-cache",
+                "coalesce source=\(fmt(target)) timeline=\(fmt(timelineTime)) request=\(requestID)"
+            )
+            armHeldTimeout(requestID)
+        case .fallback(let target, let seek, let timelineTime):
+            NavDiagnostics.shared.log(
+                "gop-cache",
+                "fallback source=\(fmt(target)) seek=\(fmt(seek)) timeline=\(fmt(timelineTime)) engine=absolute"
+            )
+            commitAbsoluteSeek(targetSource: target, seek: seek, timelineTime: timelineTime)
+        }
+    }
+
+    private func presentHeld(
+        _ frame: CachedVideoFrame,
+        timelineTime: TimeInterval,
+        prefetch: Bool,
+        direction: PausedStepDirection
+    ) {
+        clock.time = timelineTime
+        time = timelineTime
         clock.duration = timeline.duration
-        activeSegmentID = point.segmentID
+        if let point = timeline.point(at: timelineTime) {
+            activeSegmentID = point.segmentID
+        }
         shuttleRate = 0
         resumeAnchored = true
-        cachedDisplaySource = cachedFrame.sourceTime
-        pinnedFrameTimeline = point.timelineTime
+        cachedDisplaySource = frame.sourceTime
+        pinnedFrameTimeline = timelineTime
         playheadHold = nil
         jumpTarget = nil
-        publishFrame(cachedFrame.buffer)
-        let prefetch = gopCache.needsPrefetch(at: cachedFrame.sourceTime, direction: direction, fps: fps)
+        publishFrame(frame.buffer)
         NavDiagnostics.shared.log(
             "gop-cache",
-            "hit source=\(fmt(cachedFrame.sourceTime)) timeline=\(fmt(point.timelineTime)) prefetch=\(prefetch)"
+            "hit source=\(fmt(frame.sourceTime)) timeline=\(fmt(timelineTime)) prefetch=\(prefetch)"
         )
-        if prefetch {
-            let span = GOPFrameCache.windowBounds(
-                around: cachedFrame.sourceTime,
-                keyframes: asset?.keyframes ?? [],
-                fps: fps,
-                duration: asset?.duration ?? duration
-            )
-            let frame = 1 / (fps > 1 ? fps : 30)
-            let neighbor = direction == .forward ? span.upperBound + frame : max(0, span.lowerBound - frame)
-            scheduleGOPFill(around: neighbor, reason: "prefetch", debounce: false)
+        guard prefetch else { return }
+        let span = GOPFrameCache.windowBounds(
+            around: frame.sourceTime,
+            keyframes: asset?.keyframes ?? [],
+            fps: fps,
+            duration: asset?.duration ?? duration
+        )
+        let frameSpan = 1 / (fps > 1 ? fps : 30)
+        let neighbor = direction == .forward ? span.upperBound + frameSpan : max(0, span.lowerBound - frameSpan)
+        scheduleGOPFill(around: neighbor, reason: "prefetch", debounce: false)
+    }
+
+    private func commitAbsoluteSeek(targetSource: TimeInterval, seek: TimeInterval, timelineTime: TimeInterval) {
+        let issued = max(held.issuedThrough, fillGate.issuedThrough)
+        armedHeldRequest = nil
+        if fillGate.cancelActive() != nil {
+            gopSession.cancel()
         }
-        return true
+        held = HeldStepState(displayedTimeline: timelineTime, displayedSource: targetSource, issuedThrough: issued)
+        heldSynced = true
+        cachedDisplaySource = nil
+        clock.time = timelineTime
+        time = timelineTime
+        clock.duration = timeline.duration
+        if let point = timeline.point(at: timelineTime) {
+            activeSegmentID = point.segmentID
+        }
+        shuttleRate = 0
+        jumpTarget = nil
+        jumpMisses = 0
+        let frame = 1 / max(fps, 1)
+        let intoPrevious = seek > targetSource + 0.000_001
+        pinnedFrameTimeline = timelineTime
+        if intoPrevious {
+            resumeAnchored = true
+            let ceiling = max(seek + frame * 0.05, targetSource + frame * 0.85)
+            playheadHold = StepHold(
+                expected: seek,
+                tolerance: frame * 0.5,
+                rejectAtOrAfter: ceiling,
+                until: Date().addingTimeInterval(1.5)
+            )
+            NavDiagnostics.shared.log("nav-engine", "call=stepBack(\(fmt(seek))) held-fallback")
+            engine.stepBack(to: seek)
+        } else {
+            resumeAnchored = false
+            playheadHold = StepHold(
+                expected: targetSource,
+                tolerance: frame * 0.5,
+                rejectAtOrAfter: nil,
+                until: Date().addingTimeInterval(1.5)
+            )
+            NavDiagnostics.shared.log("nav-engine", "call=stepExact(\(fmt(seek))) held-fallback")
+            engine.stepExact(to: seek)
+        }
+    }
+
+    private func finishHeld(_ result: HeldFillResult) {
+        if result.discarded { return }
+        if let source = result.shownSource {
+            var cache = gopCache
+            if let frame = cache.frame(at: source, fps: fps) {
+                gopCache = cache
+                let timelineTime = result.shownTimeline ?? result.timeline ?? time
+                let prefetch = cache.needsPrefetch(at: frame.sourceTime, direction: heldDirection, fps: fps)
+                presentHeld(frame, timelineTime: timelineTime, prefetch: prefetch, direction: heldDirection)
+            } else {
+                gopCache = cache
+            }
+            return
+        }
+        guard let seek = result.seekSource else { return }
+        let target = result.targetSource ?? seek
+        commitAbsoluteSeek(targetSource: target, seek: seek, timelineTime: result.timeline ?? time)
+    }
+
+    private func armHeldTimeout(_ requestID: UInt64) {
+        guard armedHeldRequest != requestID else { return }
+        armedHeldRequest = requestID
+        heldTimeout &+= 1
+        let token = heldTimeout
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard token == self.heldTimeout else { return }
+            guard self.held.inFlightRequest == requestID else { return }
+            self.armedHeldRequest = nil
+            _ = self.fillGate.cancelActive()
+            self.gopSession.cancel()
+            let result = self.held.clear(.timedOut)
+            self.heldSynced = false
+            NavDiagnostics.shared.log("gop-cache", "timeout request=\(requestID)")
+            self.finishHeld(result)
+        }
+    }
+
+    /// Drops `request` only when it is still the open fill. A newer id is left alone.
+    private func forgetCancelledFill(_ request: UInt64?) {
+        guard let request, fillGate.requestID == request else { return }
+        if armedHeldRequest == request {
+            armedHeldRequest = nil
+        }
+        fillGate.finish(request)
     }
 
     private func cancelGOPFill(purge: Bool, reason: String) {
+        heldTimeout &+= 1
+        _ = held.clear(
+            reason == "play" ? .play
+                : reason == "open" ? .load
+                : reason == "window-close" ? .windowClosed
+                : .seek
+        )
+        heldSynced = false
+        armedHeldRequest = nil
         let token = gopCache.bumpGeneration()
+        if let requestID = fillGate.requestID {
+            fillGate.finish(requestID)
+        }
         gopSession.cancel()
         if purge {
             gopCache.purge()
@@ -1130,7 +1256,14 @@ public final class PlayerModel {
         NavDiagnostics.shared.log("gop-cache", "cancel \(reason) gen=\(token)")
     }
 
-    private func scheduleGOPFill(around sourceTime: TimeInterval? = nil, reason: String, debounce: Bool) {
+    private func scheduleGOPFill(
+        around sourceTime: TimeInterval? = nil,
+        reason: String,
+        debounce: Bool,
+        requestID: UInt64? = nil,
+        fixedWindow: ClosedRange<TimeInterval>? = nil
+    ) {
+        if requestID == nil, held.inFlightRequest != nil { return }
         guard let path = openedPath else { return }
         let video = asset?.streams.first { $0.codecType == "video" }
         guard let width = video?.width, let height = video?.height, width > 1, height > 1 else { return }
@@ -1142,29 +1275,47 @@ public final class PlayerModel {
         let origin = observedDemuxerStart ?? 0
         let sourceDuration = asset?.duration ?? duration
         let aroundTime = sourceTime ?? timeline.point(at: time)?.sourceTime ?? time
-        let window = GOPFrameCache.windowBounds(
+        var window = fixedWindow ?? GOPFrameCache.windowBounds(
             around: aroundTime,
             keyframes: keyframes,
             fps: rate,
             duration: max(sourceDuration, aroundTime)
         )
+        var fillRequest = requestID
+        if fillRequest == nil {
+            let neighborCached = gopCache.containsWindow(window, fps: rate)
+            switch fillGate.decide(window: window, kind: .prefetch, neighborCached: neighborCached) {
+            case .skip, .reuse, .attach:
+                return
+            case .start(let id, let started, _):
+                fillRequest = id
+                window = started
+            }
+        } else if let stepID = fillRequest {
+            fillGate.note(requestID: stepID, window: window)
+        }
+        let request = fillRequest
+        let decodedWindow = window
         let executable = tools.ffmpeg
         NavDiagnostics.shared.log(
             "gop-cache",
-            "schedule \(reason) \(fmt(window.lowerBound))...\(fmt(window.upperBound)) gen=\(token)"
+            "schedule \(reason) \(fmt(decodedWindow.lowerBound))...\(fmt(decodedWindow.upperBound)) gen=\(token)"
         )
         let task = Task { @MainActor in
             if debounce {
                 try? await Task.sleep(nanoseconds: 150_000_000)
             }
-            guard !Task.isCancelled, token == self.gopCache.generation else { return }
+            guard !Task.isCancelled, token == self.gopCache.generation else {
+                self.forgetCancelledFill(request)
+                return
+            }
             let decoder = GOPFrameDecoder(executable: executable)
             let decoded: [RawVideoFrame]
             do {
                 decoded = try await decoder.decode(
                     filePath: path,
-                    windowStart: window.lowerBound,
-                    windowEnd: window.upperBound,
+                    windowStart: decodedWindow.lowerBound,
+                    windowEnd: decodedWindow.upperBound,
                     fps: rate,
                     width: width,
                     height: height,
@@ -1172,21 +1323,64 @@ public final class PlayerModel {
                     demuxerStartTime: origin > 0.001 ? origin : 0
                 )
             } catch is CancellationError {
+                self.forgetCancelledFill(request)
                 return
             } catch {
-                guard !Task.isCancelled, token == self.gopCache.generation else { return }
+                guard !Task.isCancelled, token == self.gopCache.generation else {
+                    self.forgetCancelledFill(request)
+                    return
+                }
                 NavDiagnostics.shared.log("gop-cache", "decode-failed \(reason)")
+                if let request, self.held.inFlightRequest == request {
+                    var cache = self.gopCache
+                    let result = self.held.receive(
+                        requestID: request,
+                        frames: [],
+                        cache: &cache,
+                        generation: token,
+                        failed: true
+                    )
+                    self.gopCache = cache
+                    self.fillGate.finish(request)
+                    self.finishHeld(result)
+                } else if let request {
+                    self.fillGate.finish(request)
+                }
                 return
             }
-            guard !Task.isCancelled, token == self.gopCache.generation else { return }
-            for raw in decoded {
-                let buffer = FrameBuffer(pixels: raw.pixels, width: raw.width, height: raw.height, stride: raw.stride)
-                _ = self.gopCache.insert(
-                    CachedVideoFrame(sourceTime: raw.sourceTime, buffer: buffer),
-                    generation: token
+            guard !Task.isCancelled, token == self.gopCache.generation else {
+                self.forgetCancelledFill(request)
+                return
+            }
+            let frames = decoded.map { raw in
+                CachedVideoFrame(
+                    sourceTime: raw.sourceTime,
+                    buffer: FrameBuffer(pixels: raw.pixels, width: raw.width, height: raw.height, stride: raw.stride)
                 )
             }
-            NavDiagnostics.shared.log("gop-cache", "filled \(decoded.count) \(reason)")
+            guard let request else { return }
+            let current = self.fillGate.requestID == request || self.held.inFlightRequest == request
+            guard current else { return }
+            if self.held.inFlightRequest == request {
+                var cache = self.gopCache
+                let result = self.held.receive(
+                    requestID: request,
+                    frames: frames,
+                    cache: &cache,
+                    generation: token,
+                    failed: false
+                )
+                self.gopCache = cache
+                self.fillGate.finish(request)
+                NavDiagnostics.shared.log("gop-cache", "filled \(decoded.count) \(reason) shown=\(self.fmt(result.shownSource))")
+                self.finishHeld(result)
+            } else {
+                for frame in frames {
+                    _ = self.gopCache.insert(frame, generation: token)
+                }
+                self.fillGate.finish(request)
+                NavDiagnostics.shared.log("gop-cache", "filled \(decoded.count) \(reason)")
+            }
         }
         gopSession.replace(task)
     }

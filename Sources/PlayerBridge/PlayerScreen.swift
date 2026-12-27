@@ -268,6 +268,7 @@ private struct PlayerMetalRepresentable: NSViewRepresentable {
         nsView.onWindowChange = nil
         coordinator.stop()
         if LiveVideoViews.isEmpty {
+            nsView.model?.endHeldStepping()
             nsView.model?.frameHandler = nil
         }
         nsView.model = nil
@@ -311,6 +312,12 @@ private final class KeyTarget: @unchecked Sendable {
     func open(_ url: URL) {
         Task { @MainActor in
             self.model?.open(url: url)
+        }
+    }
+
+    func releaseStep() {
+        Task { @MainActor in
+            self.model?.releaseHeldKey()
         }
     }
 
@@ -374,6 +381,7 @@ private final class KeyTarget: @unchecked Sendable {
 @MainActor
 private final class KeyMonitor {
     private var token: Any?
+    private var upToken: Any?
     private let target = KeyTarget()
     private let closeWatch = CloseWatch()
 
@@ -392,6 +400,10 @@ private final class KeyMonitor {
             )
             return consumed ? nil : event
         }
+        upToken = NSEvent.addLocalMonitorForEvents(matching: .keyUp) { event in
+            target.releaseStep()
+            return event
+        }
     }
 
     func stop() {
@@ -399,6 +411,10 @@ private final class KeyMonitor {
         if let token {
             NSEvent.removeMonitor(token)
             self.token = nil
+        }
+        if let upToken {
+            NSEvent.removeMonitor(upToken)
+            self.upToken = nil
         }
     }
 }

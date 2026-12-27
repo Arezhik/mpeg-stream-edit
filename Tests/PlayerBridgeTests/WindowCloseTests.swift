@@ -108,4 +108,34 @@ final class WindowCloseTests: XCTestCase {
         XCTAssertFalse(current.shouldReplay(onAttach: .batch))
         XCTAssertFalse(current.afterOpeningFile().shouldReplay(onAttach: .player))
     }
+
+    /// The last player window drops held-step and prefetch work. A stale decode must not
+    /// move the paused frame. Another player window, and the Batch window, leave that work alone.
+    func testLastPlayerWindowCloseCancelsHeldStepAndPrefetch() {
+        let stepping = PlayerWindowCloseEffect(rate: 0, time: 4, scrubbing: false, resumesLoad: false)
+        XCTAssertFalse(stepping.cancelsHeldWork)
+
+        var life = PlayerWindowLifecycle()
+        life.opened(.player)
+        life.opened(.player)
+        var effect = stepping
+        if life.shouldPausePlayback(afterClosing: .player) {
+            effect = effect.paused()
+        }
+        XCTAssertFalse(effect.cancelsHeldWork)
+        XCTAssertEqual(effect.time, 4)
+        XCTAssertEqual(effect.rate, 0)
+
+        life.opened(.batch)
+        XCTAssertFalse(life.shouldPausePlayback(afterClosing: .batch))
+        XCTAssertFalse(effect.cancelsHeldWork)
+        XCTAssertEqual(effect.time, 4)
+
+        XCTAssertTrue(life.shouldPausePlayback(afterClosing: .player))
+        effect = effect.paused()
+        XCTAssertTrue(effect.cancelsHeldWork)
+        XCTAssertEqual(effect.rate, 0)
+        XCTAssertEqual(effect.time, 4)
+        XCTAssertEqual(effect.paused(), effect)
+    }
 }

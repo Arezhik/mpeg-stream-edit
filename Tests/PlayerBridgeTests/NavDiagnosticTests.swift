@@ -17,6 +17,53 @@ final class NavDiagnosticTests: XCTestCase {
         #endif
     }
 
+    /// Held Left/Right repeats: one decode for the window, latest target wins, absolute fallback seek.
+    func testHeldFrameSteppingIntegration() throws {
+        #if os(macOS)
+        try HeldFrameIntegration.run()
+        #else
+        throw XCTSkip("held-frame integration runs on macOS")
+        #endif
+    }
+
+    func testStepExactCoalescesInOrderAndDoesNotRunAfterALaterCommand() {
+        let trace = CommandTrace()
+        let engine = MPVEngine()
+        engine.onCommand = { trace.add($0) }
+        engine.enqueueTogether {
+            engine.stepExact(to: 1)
+            engine.stepExact(to: 2)
+            engine.stepBack(to: 0.25)
+            engine.perform(.seek(4))
+            engine.perform(.reposition(3.5))
+            engine.play(rate: 1, anchoredAt: 0.5)
+        }
+        engine.shutdown()
+
+        let follow = MPVEngine()
+        follow.onCommand = { trace.add($0) }
+        follow.enqueueTogether {
+            follow.stepBack(to: 0.5)
+            follow.stepExact(to: 1.5)
+            follow.play(rate: 1, anchoredAt: 1.5)
+        }
+        follow.shutdown()
+
+        XCTAssertEqual(
+            trace.lines,
+            [
+                "stepExact 2.000000",
+                "stepBack 0.250000",
+                "seek 4.000000",
+                "reposition 3.500000",
+                "play 0.500000",
+                "stepBack 0.500000",
+                "stepExact 1.500000",
+                "play 1.500000",
+            ]
+        )
+    }
+
     /// Closing the last player window pauses and leaves the timeline time alone.
     /// One of two shared windows, and the Batch window, do not pause.
     func testLastPlayerWindowClosePausesAndKeepsPosition() async throws {
@@ -493,4 +540,117 @@ private final class SnapshotBox: @unchecked Sendable {
         return durationValue
     }
 }
+
+private enum HeldFrameIntegration {
+    static func run() throws {
+        let url = URL(fileURLWithPath: "/tmp/movie.mpg")
+        let timeline = ProjectTimeline.whole(url: url, duration: 10)
+        var cache = GOPFrameCache()
+        var session = HeldStepState(displayedTimeline: 1, displayedSource: 1)
+        var request: UInt64 = 0
+        var window: ClosedRange<TimeInterval>?
+        for _ in 0..<5 {
+            let effect = session.press(
+                direction: .forward,
+                timeline: timeline,
+                fps: 10,
+                cache: &cache,
+                keyframes: [0, 5, 10],
+                sourceDuration: 10,
+                knownFrames: [],
+                decoderFailed: false
+            )
+            switch effect {
+            case .startDecode(let id, let bounds, _, _):
+                request = id
+                window = bounds
+            case .reuseDecode(let id, _, _):
+                XCTAssertEqual(id, request)
+                XCTAssertEqual(window, bounds(of: window))
+            default:
+                XCTFail("expected one decode reused across repeats, got \(String(describing: effect))")
+                return
+            }
+        }
+        XCTAssertEqual(session.pendingSource ?? -1, 1.5, accuracy: 1e-9)
+        session.releaseKey()
+        XCTAssertFalse(session.keyHeld)
+        let shown = session.receive(
+            requestID: request,
+            frames: [frame(1.5)],
+            cache: &cache,
+            generation: cache.generation,
+            failed: false
+        )
+        XCTAssertEqual(shown.shownSource ?? -1, 1.5, accuracy: 1e-9)
+        let stale = session.receive(
+            requestID: request,
+            frames: [frame(1.6)],
+            cache: &cache,
+            generation: cache.generation,
+            failed: false
+        )
+        XCTAssertTrue(stale.discarded)
+
+        var failedSession = HeldStepState(displayedTimeline: 2, displayedSource: 2)
+        guard case .startDecode(let failedID, _, let target, _) = failedSession.press(
+            direction: .forward,
+            timeline: timeline,
+            fps: 10,
+            cache: &cache,
+            keyframes: [0, 5, 10],
+            sourceDuration: 10,
+            knownFrames: [],
+            decoderFailed: false
+        ) else {
+            XCTFail("expected a fallback decode")
+            return
+        }
+        let failure = failedSession.receive(
+            requestID: failedID,
+            frames: [],
+            cache: &cache,
+            generation: cache.generation,
+            failed: true
+        )
+        XCTAssertEqual(failure.seekSource ?? -1, target, accuracy: 1e-9)
+        let backSeek = FrameBackStep.seekSource(frameStart: 1.9, frameEnd: 2, fps: 10)
+        let engine = MPVEngine()
+        engine.stepExact(to: failure.seekSource ?? target)
+        engine.stepBack(to: backSeek)
+        engine.shutdown()
+        NavDiagnostics.shared.log(
+            "held-step",
+            "integration request=\(request) seek=\(failure.seekSource ?? -1) back=\(backSeek)"
+        )
+    }
+
+    private static func bounds(of window: ClosedRange<TimeInterval>?) -> ClosedRange<TimeInterval>? {
+        window
+    }
+
+    private static func frame(_ time: TimeInterval) -> CachedVideoFrame {
+        CachedVideoFrame(
+            sourceTime: time,
+            buffer: FrameBuffer(pixels: Data([1]), width: 1, height: 1, stride: 4)
+        )
+    }
+}
 #endif
+
+private final class CommandTrace: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [String] = []
+
+    func add(_ line: String) {
+        lock.lock()
+        storage.append(line)
+        lock.unlock()
+    }
+
+    var lines: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
+    }
+}

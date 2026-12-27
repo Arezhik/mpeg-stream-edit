@@ -53,17 +53,33 @@ public struct PlayerWindowCloseEffect: Sendable, Equatable {
     public var scrubbing: Bool
     /// True while an in-flight load may reposition into playback.
     public var resumesLoad: Bool
+    /// Last-window close drops held-step and prefetch work. A paused step itself does not.
+    public var cancelsHeldWork: Bool
 
-    public init(rate: Double, time: TimeInterval, scrubbing: Bool, resumesLoad: Bool) {
+    public init(
+        rate: Double,
+        time: TimeInterval,
+        scrubbing: Bool,
+        resumesLoad: Bool,
+        cancelsHeldWork: Bool = false
+    ) {
         self.rate = rate
         self.time = time
         self.scrubbing = scrubbing
         self.resumesLoad = resumesLoad
+        self.cancelsHeldWork = cancelsHeldWork
     }
 
     /// Idempotent. Rate becomes 0. Time is unchanged. Scrub and load must not resume.
+    /// Held-step and prefetch work is cancelled so a stale frame cannot move `time`.
     public func paused() -> PlayerWindowCloseEffect {
-        PlayerWindowCloseEffect(rate: 0, time: time, scrubbing: false, resumesLoad: false)
+        PlayerWindowCloseEffect(
+            rate: 0,
+            time: time,
+            scrubbing: false,
+            resumesLoad: false,
+            cancelsHeldWork: true
+        )
     }
 
     /// Last-window close pauses the in-flight load.
