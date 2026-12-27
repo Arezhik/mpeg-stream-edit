@@ -56,6 +56,8 @@ public final class PlayerModel {
     private var sawFrame = false
     private var timeline = ProjectTimeline()
     private var timelineEdited = false
+    /// One slot: the edit before the last successful Mark In, Mark Out, or Cut.
+    private var editHistory = EditHistory()
     private var asset: MediaAsset?
     private var openedURL: URL?
     private var openedPath: String?
@@ -164,6 +166,15 @@ public final class PlayerModel {
         )
     }
 
+    /// False when the one undo slot is empty. The Edit menu reads `undoMenuTitle`.
+    public var canUndo: Bool {
+        editHistory.canUndo
+    }
+
+    public var undoMenuTitle: String {
+        editHistory.undoMenuTitle
+    }
+
     public var captionsToggleEnabled: Bool {
         CaptionControl.toggleEnabled(fileOpen: captionFileIsOpen, captionsPresent: captionsPresent)
     }
@@ -186,6 +197,7 @@ public final class PlayerModel {
             statusDetail = "File not found"
             return
         }
+        editHistory.clear()
         sawFrame = false
         if !PlayerFrameRestore(hasFrame: lastPresentedFrame != nil).afterOpeningFile().hasFrame {
             lastPresentedFrame = nil
@@ -396,20 +408,24 @@ public final class PlayerModel {
 
     public func previewIn(at timelineTime: TimeInterval) {
         guard duration > 0 else { return }
-        store(timeline.placing(.markIn, at: timelineTime, inMark: inMark, outMark: outMark))
+        dragMarks {
+            store(timeline.placing(.markIn, at: timelineTime, inMark: inMark, outMark: outMark))
+        }
     }
 
     public func previewOut(at timelineTime: TimeInterval) {
         guard duration > 0 else { return }
-        store(timeline.placing(.markOut, at: timelineTime, inMark: inMark, outMark: outMark))
+        dragMarks {
+            store(timeline.placing(.markOut, at: timelineTime, inMark: inMark, outMark: outMark))
+        }
     }
 
     public func commitIn() {
-        commit(.markIn)
+        dragMarks { commit(.markIn) }
     }
 
     public func commitOut() {
-        commit(.markOut)
+        dragMarks { commit(.markOut) }
     }
 
     public func deleteSelection() {
@@ -425,6 +441,7 @@ public final class PlayerModel {
             bounds = CutRange(start: start, end: end)
         }
         let next = timeline.playhead(afterRemovingFrom: bounds.start, to: bounds.end, was: time)
+        let beforeEdit = currentEditState()
         let before = timeline
         timeline.remove(from: bounds.start, to: bounds.end)
         guard timeline != before else { return }
@@ -435,6 +452,7 @@ public final class PlayerModel {
         markNote = nil
         duration = timeline.duration
         clock.duration = duration
+        editHistory.record(action: .cut, before: beforeEdit, after: currentEditState())
         if duration > 0 {
             seek(timeline: next, pausing: true)
         } else {
@@ -443,6 +461,18 @@ public final class PlayerModel {
             shuttleRate = 0
             _ = clock.handle(.k)
             engine.perform(.pause)
+        }
+    }
+
+    /// Restores the one saved edit. A second call does nothing. There is no redo.
+    public func undo() {
+        guard let restored = editHistory.undo() else { return }
+        if restored.seeksPlayhead {
+            restoreTimelineEdit(restored.state)
+        } else {
+            inMark = restored.state.marks.inMark
+            outMark = restored.state.marks.outMark
+            markNote = restored.state.markNote
         }
     }
 
@@ -1085,7 +1115,10 @@ public final class PlayerModel {
 
     private func place(_ edge: MarkEdge, at timelineTime: TimeInterval) {
         guard duration > 0 else { return }
+        let before = currentEditState()
         store(timeline.placing(edge, at: timelineTime, inMark: inMark, outMark: outMark))
+        let action: EditAction = edge == .markIn ? .markIn : .markOut
+        editHistory.record(action: action, before: before, after: currentEditState())
     }
 
     private func commit(_ edge: MarkEdge) {
@@ -1105,6 +1138,44 @@ public final class PlayerModel {
         inMark = placed.inMark
         outMark = placed.outMark
         markNote = nil
+    }
+
+    /// Marker drags are not undo steps. A drag that moves a mark drops the slot.
+    private func dragMarks(_ update: () -> Void) {
+        let before = MarkPair(inMark: inMark, outMark: outMark)
+        update()
+        editHistory.invalidateMarksIfChanged(from: before, to: MarkPair(inMark: inMark, outMark: outMark))
+    }
+
+    private func currentEditState() -> EditState {
+        EditState(
+            marks: MarkPair(inMark: inMark, outMark: outMark),
+            markNote: markNote,
+            timeline: timeline,
+            timelineEdited: timelineEdited,
+            playhead: time
+        )
+    }
+
+    /// Assigns the saved timeline before the pausing seek so the playhead maps through the restored spans.
+    private func restoreTimelineEdit(_ saved: EditState) {
+        timeline = saved.timeline
+        timelineEdited = saved.timelineEdited
+        inMark = saved.marks.inMark
+        outMark = saved.marks.outMark
+        markNote = saved.markNote
+        duration = timeline.duration
+        clock.duration = duration
+        cancelGOPFill(purge: true, reason: "undo")
+        if duration > 0 {
+            seek(timeline: saved.playhead, pausing: true)
+        } else {
+            time = 0
+            clock.time = 0
+            shuttleRate = 0
+            _ = clock.handle(.k)
+            engine.perform(.pause)
+        }
     }
 
     func releaseHeldKey() {

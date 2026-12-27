@@ -14,6 +14,12 @@ struct MPEGStreamEditApp: App {
         }
         .defaultSize(width: 960, height: 640)
         .commands {
+            CommandGroup(replacing: .undoRedo) {
+                Button(model.undoMenuTitle) { model.undo() }
+                    .keyboardShortcut("z", modifiers: [.command])
+                    .disabled(!model.canUndo)
+                    .accessibilityIdentifier("mpegStreamEdit.menu.undo")
+            }
             CommandGroup(replacing: .newItem) {
                 Button("Open…") { model.openPanel() }
                     .keyboardShortcut("o")
