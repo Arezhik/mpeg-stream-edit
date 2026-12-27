@@ -26,6 +26,9 @@ public struct EngineSnapshot: Sendable {
     public var failedMessage: String?
     /// mpv `demuxer-start-time` when the property read succeeded and was finite.
     public var demuxerStartTime: TimeInterval?
+    /// Nil until `track-list` has been read after this file loads.
+    /// True when that list contains a `sub` track.
+    public var closedCaptionsPresent: Bool?
 }
 
 /// One libmpv core. Client calls stay on `queue`. Frames are `bgr0` (BGRA layout, alpha ignored).
@@ -51,6 +54,13 @@ public final class MPVEngine: @unchecked Sendable {
     private var exactGeneration: UInt64 = 0
     var onCommand: (@Sendable (String) -> Void)?
     private let wakeup: Wakeup
+    /// mpv `sub-visibility`. Written from any thread; boot and property sets read it on `queue`.
+    private let captionLock = NSLock()
+    private var subtitleVisibility = "yes"
+    /// Set when this load has seen FILE_LOADED. Cleared at the start of the next load.
+    private var sawFileLoadedEvent = false
+    /// Nil until track-list is read for the open file. Not carried across loads.
+    private var knownCaptionsPresent: Bool?
 
     private static let watchedProperties = [
         "time-pos", "playback-time", "demuxer-start-time", "seeking", "pause",
@@ -317,6 +327,26 @@ public final class MPVEngine: @unchecked Sendable {
         }
     }
 
+    /// Show or hide closed captions. `sid` stays on auto. Safe before the core exists;
+    /// boot applies the same value, and a later change updates the live property.
+    public func setClosedCaptionsVisible(_ visible: Bool) {
+        let value = CaptionControl.subVisibility(showCaptions: visible)
+        captionLock.lock()
+        subtitleVisibility = value
+        captionLock.unlock()
+        queue.async {
+            guard let ctx = self.ctx else { return }
+            let rc = mpv_shim_set_string(ctx, "sub-visibility", value)
+            NavDiagnostics.shared.log("mpv-set", "sub-visibility=\(value) rc=\(rc)")
+        }
+    }
+
+    private func currentSubtitleVisibility() -> String {
+        captionLock.lock()
+        defer { captionLock.unlock() }
+        return subtitleVisibility
+    }
+
     fileprivate func requestFrame() {
         queue.async { self.drawIfNeeded() }
     }
@@ -361,6 +391,7 @@ public final class MPVEngine: @unchecked Sendable {
             return
         }
         self.ctx = ctx
+        let visibility = currentSubtitleVisibility()
         let options = [
             "vo": "libmpv",
             "hwdec": "no",
@@ -374,6 +405,8 @@ public final class MPVEngine: @unchecked Sendable {
             "input-vo-keyboard": "no",
             "terminal": "no",
             "deinterlace": "auto",
+            // Saved closed-caption preference. sid stays on auto.
+            "sub-visibility": visibility,
             // Precise seeks. framedrop=no is required so deinterlace does not
             // skip the target frame on a backward step (mpv manual).
             "hr-seek": "yes",
@@ -399,6 +432,7 @@ public final class MPVEngine: @unchecked Sendable {
         mpv_shim_render_set_wakeup(render, wakeupThunk, user)
         _ = mpv_shim_set_double(ctx, "volume", 100)
         _ = mpv_shim_set_string(ctx, "deinterlace", "auto")
+        _ = mpv_shim_set_string(ctx, "sub-visibility", visibility)
         if let pending = loadQueue.bootSucceeded() {
             performLoad(pending)
         }
@@ -412,6 +446,8 @@ public final class MPVEngine: @unchecked Sendable {
     }
 
     private func performLoad(_ path: String) {
+        sawFileLoadedEvent = false
+        knownCaptionsPresent = nil
         guard let ctx else {
             NavDiagnostics.shared.log("mpv-cmd", "loadfile ctx=nil path=\(path)")
             return
@@ -422,6 +458,9 @@ public final class MPVEngine: @unchecked Sendable {
         fileOpen = true
         let syncRC = mpv_shim_set_string(ctx, "video-sync", "audio")
         NavDiagnostics.shared.log("mpv-set", "load set_string video-sync=audio rc=\(syncRC)")
+        let visibility = currentSubtitleVisibility()
+        let subRC = mpv_shim_set_string(ctx, "sub-visibility", visibility)
+        NavDiagnostics.shared.log("mpv-set", "load set_string sub-visibility=\(visibility) rc=\(subRC)")
         let rc = mpv_shim_command(ctx, "loadfile", path, "replace", nil)
         NavDiagnostics.shared.log("mpv-cmd", "loadfile path=\(path) replace rc=\(rc)")
         logProperties(ctx, "load after-call path=\(path)")
@@ -458,10 +497,14 @@ public final class MPVEngine: @unchecked Sendable {
                 }
                 NavDiagnostics.shared.log("mpv-event", "\(name) id=\(event.event_id) \(propertiesLine(ctx))")
             }
-            if event.event_id == 8 { sawFileLoaded = true }
+            if event.event_id == 8 {
+                sawFileLoaded = true
+                sawFileLoadedEvent = true
+            }
             if event.event_id == 7 && event.end_reason == 4 { sawEndError = true }
         }
         flushPropertyShots(ctx)
+        noteCaptionTracks(ctx)
 
         let snapPtr = UnsafeMutablePointer<mpv_shim_snapshot>.allocate(capacity: 1)
         defer { snapPtr.deallocate() }
@@ -482,6 +525,9 @@ public final class MPVEngine: @unchecked Sendable {
             if snap.has_audio != 0 { published.audioPlayable = true }
             if snap.has_demuxer_start != 0 {
                 published.demuxerStartTime = snap.demuxer_start_time
+            }
+            if let knownCaptionsPresent {
+                published.closedCaptionsPresent = knownCaptionsPresent
             }
             emit(published)
         }
@@ -517,6 +563,28 @@ public final class MPVEngine: @unchecked Sendable {
 
     private func emit(_ snapshot: EngineSnapshot) {
         onSnapshot?(snapshot)
+    }
+
+    /// Keeps reading `track-list` until a `sub` track appears. An early list with
+    /// no subtitle is not a final absent answer. Presence stays true for this load.
+    private func noteCaptionTracks(_ ctx: UnsafeMutableRawPointer) {
+        if knownCaptionsPresent == true { return }
+        guard sawFileLoadedEvent else { return }
+        let (countText, rc) = readProperty(ctx, "track-list/count")
+        let trimmed = countText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard rc == 0, let count = Int(trimmed), count >= 0 else { return }
+        var types: [String] = []
+        let limit = min(count, 64)
+        types.reserveCapacity(limit)
+        for index in 0..<limit {
+            let (type, typeRC) = readProperty(ctx, "track-list/\(index)/type")
+            guard typeRC == 0 else { return }
+            types.append(type.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        knownCaptionsPresent = CaptionControl.presenceAfterTrackRead(
+            previous: knownCaptionsPresent,
+            types: types
+        )
     }
 
     private func readProperty(_ ctx: UnsafeMutableRawPointer, _ name: String) -> (String, Int32) {

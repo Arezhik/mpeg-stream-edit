@@ -172,10 +172,34 @@ public struct PlayerScreen: View {
             .help(EditControlsState.cutHelp(canMark: model.canMark, canCut: model.canCut))
             .accessibilityLabel("Cut")
             .accessibilityIdentifier("mpegStreamEdit.editStrip.cut")
+            Spacer(minLength: 8)
+            captionsToggle
         }
         .frame(maxWidth: .infinity, minHeight: 36, maxHeight: 36)
         .background(Color(nsColor: .windowBackgroundColor))
         .overlay(alignment: .top) { Divider() }
+    }
+
+    private var captionsToggle: some View {
+        Toggle(isOn: $model.showClosedCaptions) {
+            Image(systemName: CaptionControl.symbolName)
+                .frame(width: 28, height: 26)
+        }
+        .toggleStyle(.button)
+        .disabled(!model.captionsToggleEnabled)
+        .help(model.captionsHelp)
+        .accessibilityIdentifier(CaptionControl.editStripAccessibilityIdentifier)
+        .accessibilityLabel(CaptionControl.accessibilityLabel)
+        .accessibilityValue(CaptionControl.accessibilityValue(showCaptions: model.showClosedCaptions))
+        .background {
+            if CaptionControl.highlightsCaptionControl(
+                showCaptions: model.showClosedCaptions,
+                enabled: model.captionsToggleEnabled
+            ) {
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(Color.accentColor.opacity(0.35))
+            }
+        }
     }
 
     private var transport: some View {
