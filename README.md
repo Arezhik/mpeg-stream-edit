@@ -3,7 +3,7 @@
 Native macOS Apple Silicon replacement for MPEG Streamclip.
 
 ## What it does
-Simple lossless editor for MPEG-2, VOB, and TS streams. Remove unwanted sections with keyframe-snapped cuts. Stream copy by default. No forced re-encoding.
+Simple lossless editor for MPEG-2, VOB, and TS streams. Marks stay on the chosen frame. While Preserve GOPs is off, a cut extends In backward and Out forward. Stream copy by default. No forced re-encoding.
 
 ## Why
 Existing MPEG-2 tools only convert formats. This one edits the stream in place, like the original Streamclip.
@@ -15,7 +15,7 @@ Existing MPEG-2 tools only convert formats. This one edits the stream in place, 
 - Direct distribution (not Mac App Store)
 
 ## Status
-The edit model plans every kept segment, keeps audio, and snaps In backward and Out forward. The runner uses a bundled or Homebrew ffmpeg, returns the real exit status, and cancels with SIGTERM then SIGKILL. The player is in the tree: JKL shuttle, frame step, click-to-seek, and a Metal viewport. The timeline sits under the picture: keyframe ticks, In and Out marks that snap when you release the handle, and Delete to cut that span. Playback time is the kept timeline, so a removed section is skipped. Export… writes that timeline with stream copy by default. A folder drop runs one or two of those copies at a time.
+The edit model plans every kept segment, keeps audio, and leaves In and Out on the chosen frame. While Preserve GOPs is off, a cut extends In backward and Out forward, never to the nearest keyframe. The runner uses a bundled or Homebrew ffmpeg, returns the real exit status, and cancels with SIGTERM then SIGKILL. The player is in the tree: JKL shuttle, frame step, click-to-seek, and a Metal viewport. The timeline sits under the picture: keyframe ticks, In and Out marks that stay where you put them, and Delete to cut that span out to the GOP edges. Playback time is the kept timeline, so a removed section is skipped. Export… writes that timeline with stream copy by default. A folder drop runs one or two of those copies at a time.
 
 ## Run on a Mac
 Install libmpv (`brew install mpv`) so `libmpv.2.dylib` is on the machine, then generate the Xcode project from `App/`:

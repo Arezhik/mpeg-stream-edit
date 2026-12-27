@@ -5,7 +5,7 @@ Locked. The timeline and export sheet sit on this. Do not snap to the nearest ke
 
 - Timeline time is the concatenation of kept spans. `inPoint` / `outPoint` are source times.
 - `remove(from:to:)` and `keep(from:to:)` take timeline time, including across two files.
-- In snaps `.backward`. Out snaps `.forward`. If there is no keyframe in that direction, the mark stays.
+- Marks stay on the chosen frame. While Preserve GOPs is off, Cut extends the removal: In backward and Out forward. If there is no keyframe in that direction, that edge stays. Do not snap to the nearest keyframe.
 - `CommandBuilder.plan` is the export. Lossless trim and lossless join both export every span, video and audio.
 - Copy mode cuts each span with `-ss` before `-i` and `-t`, writes MPEG-TS pieces, then concatenates those files. Concat `inpoint` is not used, because MPEG-2 is not intra-only.
 - Demux writes elementary files (`video.m2v`, `audio.ac3`, and so on) into the chosen directory. It does not invent `video.mp4`.
@@ -41,15 +41,15 @@ Keyframe-aware timeline with In/Out handles.
 
 ### UI / UX
 - Horizontal scrubber with keyframe tick marks
-- Draggable In/Out handles. In snaps backward, Out snaps forward, on release
+- Draggable In/Out handles stay on the chosen frame, including on release. While Preserve GOPs is off, Cut extends In backward and Out forward
 - Selected range highlighted
 - Keyboard: I set In, O set Out, Delete removes that timeline range
 
 ### Constraints
-- Use `MediaAsset.snap`. Do not use nearest-keyframe
+- Cut uses `MediaAsset.snap` through `cutBounds`. Do not use nearest-keyframe. Marks stay on the chosen frame
 - Delete calls `ProjectTimeline.remove(from:to:)`
 - Preview skips deleted segments via `point(at:)`
-- `ProjectTimeline.snapMark` is the mark. It calls `MediaAsset.snap`, then walks further in that direction if the keyframe sits in a removed span. No keyframe in that direction leaves the mark.
+- `ProjectTimeline.placing` stores the chosen frame. `cutBounds` is the cut while Preserve GOPs is off. It calls `snapMark` (`MediaAsset.snap`, In `.backward`, Out `.forward`) and walks further in that direction if the keyframe sits in a removed span. No keyframe in that direction leaves that edge. Do not snap to the nearest keyframe.
 - `PlayerModel.time` is timeline time. `ProjectTimeline.follow` turns an mpv source time into `.inside`, `.jump`, or `.ended`. A jump seeks with `TransportCommand.reposition` so the shuttle does not pause. `.ended` pauses.
 - Probe with `ToolLocator` and `FFprobeService.probe` off the main actor. A failed probe leaves playback up and uses mpv's duration. An empty keyframe index is a plain scrubber.
 - When mpv's frame rate is outside 1…120, use the probed video frame rate if that one is inside the range.

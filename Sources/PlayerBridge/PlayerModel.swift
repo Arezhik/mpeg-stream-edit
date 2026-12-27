@@ -362,14 +362,12 @@ public final class PlayerModel {
 
     public func previewIn(at timelineTime: TimeInterval) {
         guard duration > 0 else { return }
-        inMark = min(max(timelineTime, 0), duration)
-        markNote = nil
+        store(timeline.placing(.markIn, at: timelineTime, inMark: inMark, outMark: outMark))
     }
 
     public func previewOut(at timelineTime: TimeInterval) {
         guard duration > 0 else { return }
-        outMark = min(max(timelineTime, 0), duration)
-        markNote = nil
+        store(timeline.placing(.markOut, at: timelineTime, inMark: inMark, outMark: outMark))
     }
 
     public func commitIn() {
@@ -382,9 +380,19 @@ public final class PlayerModel {
 
     public func deleteSelection() {
         guard let start = inMark, let end = outMark else { return }
-        let next = timeline.playhead(afterRemovingFrom: start, to: end, was: time)
+        let bounds: CutRange
+        if let asset {
+            guard let expanded = timeline.cutBounds(inMark: start, outMark: end, asset: asset, fps: fps) else {
+                return
+            }
+            bounds = expanded
+        } else {
+            guard start < end else { return }
+            bounds = CutRange(start: start, end: end)
+        }
+        let next = timeline.playhead(afterRemovingFrom: bounds.start, to: bounds.end, was: time)
         let before = timeline
-        timeline.remove(from: start, to: end)
+        timeline.remove(from: bounds.start, to: bounds.end)
         guard timeline != before else { return }
         timelineEdited = true
         cancelGOPFill(purge: true, reason: "cut")
@@ -998,7 +1006,7 @@ public final class PlayerModel {
 
     private func place(_ edge: MarkEdge, at timelineTime: TimeInterval) {
         guard duration > 0 else { return }
-        assign(edge, snapped(edge, min(max(timelineTime, 0), duration)))
+        store(timeline.placing(edge, at: timelineTime, inMark: inMark, outMark: outMark))
     }
 
     private func commit(_ edge: MarkEdge) {
@@ -1010,25 +1018,14 @@ public final class PlayerModel {
             current = outMark
         }
         guard let current else { return }
-        assign(edge, snapped(edge, current))
+        store(timeline.placing(edge, at: current, inMark: inMark, outMark: outMark))
     }
 
-    private func assign(_ edge: MarkEdge, _ placed: MarkPlacement) {
-        switch edge {
-        case .markIn:
-            inMark = placed.timelineTime
-        case .markOut:
-            outMark = placed.timelineTime
-        }
-        markNote = MarkNote.text(edge: edge, frames: placed.framesMoved)
-    }
-
-    private func snapped(_ edge: MarkEdge, _ timelineTime: TimeInterval) -> MarkPlacement {
-        guard let asset else {
-            return MarkPlacement(timelineTime: timelineTime, framesMoved: 0, landedOnKeyframe: false)
-        }
-        let direction: SnapDirection = edge == .markIn ? .backward : .forward
-        return timeline.snapMark(at: timelineTime, direction: direction, asset: asset, fps: fps)
+    /// Writes the chosen frames. Does not move the playhead and does not snap.
+    private func store(_ placed: MarkPair) {
+        inMark = placed.inMark
+        outMark = placed.outMark
+        markNote = nil
     }
 
     func releaseHeldKey() {

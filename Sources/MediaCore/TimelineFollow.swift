@@ -18,6 +18,28 @@ public struct MarkPlacement: Equatable, Sendable {
     }
 }
 
+/// In and Out as the user placed them. Either side is nil when that mark is clear.
+public struct MarkPair: Equatable, Sendable {
+    public var inMark: TimeInterval?
+    public var outMark: TimeInterval?
+
+    public init(inMark: TimeInterval?, outMark: TimeInterval?) {
+        self.inMark = inMark
+        self.outMark = outMark
+    }
+}
+
+/// Timeline range a cut removes while Preserve GOPs is off.
+public struct CutRange: Equatable, Sendable {
+    public var start: TimeInterval
+    public var end: TimeInterval
+
+    public init(start: TimeInterval, end: TimeInterval) {
+        self.start = start
+        self.end = end
+    }
+}
+
 public enum MarkNote {
     public static func text(edge: MarkEdge, frames: Int) -> String? {
         guard frames > 0 else { return nil }
@@ -104,6 +126,48 @@ extension ProjectTimeline {
             )
         }
         return unchanged
+    }
+
+    /// Chosen frame, clamped to the timeline. Does not snap.
+    /// In past Out clears Out. Out before In clears In. Equal marks stay.
+    public func placing(
+        _ edge: MarkEdge,
+        at timelineTime: TimeInterval,
+        inMark: TimeInterval?,
+        outMark: TimeInterval?
+    ) -> MarkPair {
+        let sample = min(max(timelineTime, 0), max(duration, 0))
+        switch edge {
+        case .markIn:
+            var keptOut = outMark
+            if let outMark, sample > outMark {
+                keptOut = nil
+            }
+            return MarkPair(inMark: sample, outMark: keptOut)
+        case .markOut:
+            var keptIn = inMark
+            if let inMark, sample < inMark {
+                keptIn = nil
+            }
+            return MarkPair(inMark: keptIn, outMark: sample)
+        }
+    }
+
+    /// Cut while Preserve GOPs is off. Removes at least the selection.
+    /// In moves backward to a keyframe and Out moves forward, through `snapMark`.
+    /// A mark already on a keyframe stays. No keyframe in that direction leaves that edge.
+    /// The stored marks passed in are not changed. Nil when In is not before Out.
+    public func cutBounds(
+        inMark: TimeInterval,
+        outMark: TimeInterval,
+        asset: MediaAsset,
+        fps: Double
+    ) -> CutRange? {
+        guard inMark < outMark else { return nil }
+        let start = snapMark(at: inMark, direction: .backward, asset: asset, fps: fps).timelineTime
+        let end = snapMark(at: outMark, direction: .forward, asset: asset, fps: fps).timelineTime
+        guard end - start > editSliver else { return nil }
+        return CutRange(start: start, end: end)
     }
 
     /// Map an mpv source time back onto the kept timeline.
