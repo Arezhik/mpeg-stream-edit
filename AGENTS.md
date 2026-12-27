@@ -38,24 +38,25 @@ Read this before the first change. Product history is in [docs/HANDOFF.md](docs/
 
 ## Tests first
 
-Behavior changes in `MediaCore`, `ProcessRunner`, or `PlayerBridge` are test-first. The steps and the reason [tdd-guard](https://github.com/nizos/tdd-guard) is not installed are in [docs/TDD.md](docs/TDD.md).
+Behavior changes in `MediaCore`, `ProcessRunner`, or `PlayerBridge` are test-first. The Grok hook and the reason [tdd-guard](https://github.com/nizos/tdd-guard) is not installed are in [docs/TDD.md](docs/TDD.md).
 
-1. Add or change an XCTest that names the input and the expected result. Use a small generated fixture. Do not commit real media.
-2. Run that test and confirm it fails for the reason you expect.
-3. Write the smallest code that makes it pass. Then refactor without changing the result.
-4. Run the full strict `swift test`.
+1. Add or change an XCTest. Use a small generated fixture. Do not commit real media.
+2. Run `scripts/tdd-xctest.sh`. It must fail because the behavior is missing.
+3. Edit `Sources` only after that. `.grok/hooks/tdd.json` denies the edit otherwise.
+4. Run `scripts/tdd-xctest.sh` with no `--filter` until it is green.
 
-`scripts/check-tdd-tests.sh` fails a change that edits `Sources/**/*.swift` without also editing `Tests/**/*.swift`. A real exception needs `TDD-exception:` in the commit message. App-only files under `App/` are outside that check; still move testable decisions into the package.
+`scripts/check-tdd-tests.sh` fails a change that edits `Sources/**/*.swift` without also editing `Tests/**/*.swift`. A real exception needs `TDD-exception:` in the commit message. `App/` is outside that check. Move testable decisions into the package.
 
 ## Tests
 
 ```bash
-swift test -Xswiftc -strict-concurrency=complete -Xswiftc -warnings-as-errors
+scripts/tdd-xctest.sh
 swift build -Xswiftc -strict-concurrency=complete -Xswiftc -warnings-as-errors
 scripts/check-tdd-tests.sh
+python3 scripts/tdd_guard.py self-test
 ```
 
-After clone, point Git at the committed hook once: `git config core.hooksPath .githooks`
+After clone: `git config core.hooksPath .githooks`. Trust this folder once in Grok so `.grok/hooks/tdd.json` runs.
 
 ## This project
 
