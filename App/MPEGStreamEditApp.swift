@@ -46,6 +46,11 @@ struct MPEGStreamEditApp: App {
                     .disabled(model.phase != .ready)
                     .accessibilityIdentifier("mpegStreamEdit.menu.nextGOP")
             }
+            CommandGroup(after: .toolbar) {
+                Toggle(CaptionControl.menuTitle, isOn: showClosedCaptionsBinding)
+                    .keyboardShortcut("c", modifiers: [.command, .option])
+                    .accessibilityIdentifier("mpegStreamEdit.menu.showClosedCaptions")
+            }
         }
 
         Window("Batch", id: "batch") {
@@ -53,5 +58,21 @@ struct MPEGStreamEditApp: App {
                 .frame(minWidth: 420, minHeight: 320)
         }
         .defaultSize(width: 560, height: 420)
+
+        Settings {
+            Form {
+                Toggle(CaptionControl.settingsTitle, isOn: showClosedCaptionsBinding)
+                    .accessibilityIdentifier("mpegStreamEdit.settings.showClosedCaptions")
+            }
+            .padding(20)
+            .frame(width: 360)
+        }
+    }
+
+    private var showClosedCaptionsBinding: Binding<Bool> {
+        Binding(
+            get: { model.showClosedCaptions },
+            set: { model.showClosedCaptions = $0 }
+        )
     }
 }

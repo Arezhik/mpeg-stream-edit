@@ -30,6 +30,16 @@ public final class PlayerModel {
     public var volume: Double = 1 {
         didSet { engine.setVolume(volume) }
     }
+    /// Saved in UserDefaults across launches. Default on. The strip, View menu, and Settings share this value.
+    public var showClosedCaptions = true {
+        didSet {
+            guard showClosedCaptions != oldValue else { return }
+            CaptionControl.saveShowCaptions(showClosedCaptions, to: .standard)
+            engine.setClosedCaptionsVisible(showClosedCaptions)
+        }
+    }
+    /// True only when this file is known to have captions. Unknown and absent stay false.
+    public private(set) var captionsPresent = false
 
     /// How long `.loading` may last before it becomes `.error`.
     public var loadTimeout: TimeInterval = LoadSignals.defaultTimeout
@@ -96,16 +106,26 @@ public final class PlayerModel {
     private var scrubGesture = ScrubGesture()
     private var loadGeneration = 0
     private var lastScrubSent = Date.distantPast
+    /// Probe hint for the open file. Nil until ffprobe returns, and cleared on the next open.
+    private var captionProbeHint: Bool?
+    /// True after this load has seen a subtitle track. An earlier list with no sub track stays unknown.
+    private var captionTracksKnown = false
+    private var captionTrackHasSubtitle = false
+    /// Ignores track-list results from the previous file until this open reports FILE_LOADED.
+    private var acceptCaptionTracks = false
     nonisolated private let engine: MPVEngine
     nonisolated private let probeGate = ProbeGate()
     private let box = MainBox()
 
     public init() {
         engine = MPVEngine()
+        let showCaptions = CaptionControl.loadShowCaptions(from: .standard)
+        showClosedCaptions = showCaptions
         box.bind(self)
         let box = self.box
         engine.onSnapshot = { box.apply($0) }
         engine.onFrame = { box.present($0) }
+        engine.setClosedCaptionsVisible(showCaptions)
         engine.start()
     }
 
@@ -144,6 +164,19 @@ public final class PlayerModel {
         )
     }
 
+    public var captionsToggleEnabled: Bool {
+        CaptionControl.toggleEnabled(fileOpen: captionFileIsOpen, captionsPresent: captionsPresent)
+    }
+
+    public var captionsHelp: String {
+        CaptionControl.help(enabled: captionsToggleEnabled)
+    }
+
+    /// Loading and ready count as open. A missing or failed file leaves the toggle off.
+    private var captionFileIsOpen: Bool {
+        openedURL != nil && (phase == .loading || phase == .ready)
+    }
+
     public func open(url: URL) {
         loadGeneration += 1
         cancelGOPFill(purge: true, reason: "open")
@@ -169,6 +202,7 @@ public final class PlayerModel {
         lockedProbeDuration = false
         timelineEdited = false
         asset = nil
+        resetCaptionPresence()
         inMark = nil
         outMark = nil
         markNote = nil
@@ -502,6 +536,39 @@ public final class PlayerModel {
         return EditSnapshot(timeline: timeline, streams: asset?.streams ?? [])
     }
 
+    /// Drops the previous file's caption answer so its toggle cannot stay enabled.
+    private func resetCaptionPresence() {
+        captionProbeHint = nil
+        captionTracksKnown = false
+        captionTrackHasSubtitle = false
+        acceptCaptionTracks = false
+        if captionsPresent {
+            captionsPresent = false
+        }
+    }
+
+    private func refreshCaptionPresence() {
+        let present = CaptionControl.captionsArePresent(
+            fileOpen: captionFileIsOpen,
+            probeHint: captionProbeHint,
+            trackListKnown: captionTracksKnown,
+            trackHasSubtitle: captionTrackHasSubtitle
+        )
+        if present != captionsPresent {
+            captionsPresent = present
+        }
+    }
+
+    private func noteCaptionTracks(_ present: Bool?) {
+        // Only a seen subtitle settles presence. Nil or false stays unknown so an
+        // early track-list cannot lock the toggle off for this load.
+        guard acceptCaptionTracks, present == true else { return }
+        if captionTracksKnown && captionTrackHasSubtitle { return }
+        captionTracksKnown = true
+        captionTrackHasSubtitle = true
+        refreshCaptionPresence()
+    }
+
     fileprivate func apply(_ snapshot: EngineSnapshot) {
         if let start = snapshot.demuxerStartTime {
             noteDemuxerClock(start)
@@ -511,6 +578,10 @@ public final class PlayerModel {
             applyLoad(.libraryFailure(message))
             return
         }
+        if snapshot.fileLoaded && awaitingFile {
+            acceptCaptionTracks = true
+        }
+        noteCaptionTracks(snapshot.closedCaptionsPresent)
         if snapshot.fps > 0, snapshot.fps != mpvFrameRate {
             mpvFrameRate = snapshot.fps
         }
@@ -573,6 +644,7 @@ public final class PlayerModel {
     }
 
     private func applyLoad(_ signal: LoadSignal) {
+        let beforePhase = phase
         switch LoadSignals.effect(phase: phase, signal: signal, timeout: loadTimeout) {
         case .none:
             break
@@ -584,6 +656,9 @@ public final class PlayerModel {
         case .timedOut(let message):
             phase = .error
             statusDetail = message
+        }
+        if phase != beforePhase {
+            refreshCaptionPresence()
         }
     }
 
@@ -601,6 +676,10 @@ public final class PlayerModel {
     fileprivate func adoptProbe(_ asset: MediaAsset, trace: ProbeDiagnostics?) {
         guard asset.url.path == openedPath else { return }
         self.asset = asset
+        captionProbeHint = CaptionControl.probeHintsCaptions(asset.streams.map {
+            (codecType: $0.codecType, codecName: $0.codecName)
+        })
+        refreshCaptionPresence()
         if let trace {
             probeTrace = trace
             NavDiagnostics.shared.log("probe", trace.summary)
