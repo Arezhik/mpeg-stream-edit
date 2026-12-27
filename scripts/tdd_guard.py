@@ -19,7 +19,11 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+# Linux swift test prints "Test Case 'Type.method' failed".
+# Apple's runner prints "Test Case '-[Type method]' failed".
 FAIL_CASE = re.compile(r"Test Case '(?:-\[(.+?)\]|(.+?))' failed")
+# The bundle summary is last. A skipped test inserts "N tests skipped and"
+# before the failure count, which the per-suite lines do not.
 EXECUTED = re.compile(
     r"Executed (\d+) tests?, with (?:(\d+) tests? skipped and )?(\d+) failures?"
 )
@@ -93,6 +97,7 @@ def write_state(root: Path, state: dict) -> None:
 
 
 def failing_test_names(text: str) -> list[str]:
+    """Apple '-[Type method]' or Linux 'Type.method', skipping an empty group."""
     names: list[str] = []
     for apple, linux in FAIL_CASE.findall(text):
         name = apple or linux
@@ -106,6 +111,7 @@ def parse_xctest(text: str) -> dict | None:
     matches = list(EXECUTED.finditer(text))
     if not matches:
         return None
+    # The first suite can pass while a later one fails. The last summary is the run.
     match = matches[-1]
     failed = int(match.group(3))
     names = failing_test_names(text)

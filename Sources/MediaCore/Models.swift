@@ -51,6 +51,8 @@ public struct MediaAsset: Equatable, Sendable {
     public let streams: [MediaStream]
     /// Sorted, unique packet times for the video stream. Empty when the file has no index.
     public let keyframes: [TimeInterval]
+    /// True when the first video stream's `field_order` is `tt`, `bb`, `tb`, or `bt`.
+    public let isInterlaced: Bool
 
     public init(
         url: URL,
@@ -58,7 +60,8 @@ public struct MediaAsset: Equatable, Sendable {
         duration: TimeInterval?,
         bitrate: Int64?,
         streams: [MediaStream],
-        keyframes: [TimeInterval]
+        keyframes: [TimeInterval],
+        isInterlaced: Bool = false
     ) {
         self.url = url
         self.formatName = formatName
@@ -67,6 +70,20 @@ public struct MediaAsset: Equatable, Sendable {
         self.streams = streams
         var seen = Set<TimeInterval>()
         self.keyframes = keyframes.filter { seen.insert($0).inserted }.sorted()
+        self.isInterlaced = isInterlaced
+    }
+
+    /// New keyframe index. Probe facts, including `isInterlaced`, stay as they are.
+    public func replacingKeyframes(_ keyframes: [TimeInterval]) -> MediaAsset {
+        MediaAsset(
+            url: url,
+            formatName: formatName,
+            duration: duration,
+            bitrate: bitrate,
+            streams: streams,
+            keyframes: keyframes,
+            isInterlaced: isInterlaced
+        )
     }
 
     /// In marks use `.backward` so the keep never starts later than the user asked.

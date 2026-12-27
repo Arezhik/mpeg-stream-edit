@@ -132,6 +132,51 @@ final class ProcessRunnerTests: XCTestCase {
         }
     }
 
+    func testFieldOrderMarksInterlacedVideo() throws {
+        for order in ["tt", "bb", "tb", "bt"] {
+            let asset = try ProbeDecode.asset(json: Self.probeJSON(fieldOrder: order), url: URL(fileURLWithPath: "/in.mpg"))
+            XCTAssertEqual(asset.streams.first?.codecName, "mpeg2video")
+            XCTAssertTrue(asset.isInterlaced, "field_order \(order)")
+        }
+        for order in ["progressive", "unknown"] {
+            let asset = try ProbeDecode.asset(json: Self.probeJSON(fieldOrder: order), url: URL(fileURLWithPath: "/in.mpg"))
+            XCTAssertFalse(asset.isInterlaced, "field_order \(order)")
+        }
+        let missing = try ProbeDecode.asset(json: Self.probeJSON(fieldOrder: nil), url: URL(fileURLWithPath: "/in.mpg"))
+        XCTAssertFalse(missing.isInterlaced)
+    }
+
+    func testProbeKeepsInterlacedWhenKeyframeIndexIsRebuilt() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("mse-field-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let json = root.appendingPathComponent("meta.json")
+        try Self.probeJSON(fieldOrder: "tt").write(to: json, atomically: true, encoding: .utf8)
+        let fake = try Self.script(
+            """
+            #!/bin/sh
+            if printf '%s' "$*" | grep -q print_format; then
+              cat '\(json.path)'
+              exit 0
+            fi
+            printf '%s\\n' '0.000000,K'
+            exit 0
+            """,
+            directory: root
+        )
+        let asset = try await FFprobeService(executable: fake).probe(path: "/in.mpg")
+        XCTAssertEqual(asset.keyframes, [0])
+        XCTAssertTrue(asset.isInterlaced)
+    }
+
+    private static func probeJSON(fieldOrder: String?) -> String {
+        let field = fieldOrder.map { "\"field_order\":\"\($0)\"," } ?? ""
+        return """
+        {"format":{"format_name":"mpeg","duration":"4"},
+         "streams":[{"index":0,"codec_type":"video","codec_name":"mpeg2video",\(field)"width":720,"height":480}]}
+        """
+    }
+
     func testPrepareWritesTheConcatList() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("mse-prepare-\(UUID().uuidString)")
         let list = root.appendingPathComponent("concat.ffconcat")
