@@ -23,4 +23,10 @@ swift test -Xswiftc -strict-concurrency=complete -Xswiftc -warnings-as-errors "$
 code="${PIPESTATUS[0]}"
 set -e
 python3 "$root/scripts/tdd_guard.py" record --log "$log" --exit "$code" --full-suite "$full"
+
+# Optional TDD retrospective (only on full-suite closeouts)
+if [ "$full" -eq 1 ] && [ -x "$root/scripts/run-tdd-retro.sh" ]; then
+  "$root/scripts/run-tdd-retro.sh" || true
+fi
+
 exit "$code"

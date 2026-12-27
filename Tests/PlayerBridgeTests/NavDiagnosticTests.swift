@@ -63,6 +63,93 @@ final class NavDiagnosticTests: XCTestCase {
             ]
         )
     }
+
+    /// Closing the last player window pauses and leaves the timeline time alone.
+    /// One of two shared windows, and the Batch window, do not pause.
+    func testLastPlayerWindowClosePausesAndKeepsPosition() async throws {
+        #if os(macOS)
+        await MainActor.run {
+            let model = PlayerModel()
+            model.testingSetPlayback(time: 42, rate: 2)
+            XCTAssertEqual(model.time, 42)
+            XCTAssertEqual(model.shuttleRate, 2)
+
+            model.noteWindowOpened(.player)
+            model.noteWindowOpened(.player)
+            model.noteWindowClosed(.player)
+            XCTAssertEqual(model.shuttleRate, 2, "another player window is still open")
+            XCTAssertEqual(model.time, 42)
+
+            model.noteWindowClosed(.batch)
+            XCTAssertEqual(model.shuttleRate, 2)
+            XCTAssertEqual(model.time, 42)
+
+            model.noteWindowClosed(.player)
+            XCTAssertEqual(model.shuttleRate, 0)
+            XCTAssertEqual(model.time, 42)
+            XCTAssertNil(model.inMark)
+            XCTAssertNil(model.outMark)
+
+            model.noteWindowClosed(.player)
+            XCTAssertEqual(model.shuttleRate, 0)
+            XCTAssertEqual(model.time, 42)
+
+            model.noteWindowOpened(.player)
+            model.testingSetPlayback(time: 42, rate: 1)
+            XCTAssertEqual(model.shuttleRate, 1, "reopening can play again")
+            model.noteWindowClosed(.player)
+            XCTAssertEqual(model.shuttleRate, 0)
+            XCTAssertEqual(model.time, 42)
+        }
+        #else
+        throw XCTSkip("PlayerModel is macOS-only; WindowCloseTests covers the decision on Linux")
+        #endif
+    }
+
+    /// A load that would reposition into playback must seek paused when the last window closes.
+    func testLastWindowClosePausesAPendingLoadThatWouldResume() async throws {
+        #if os(macOS)
+        await MainActor.run {
+            let model = PlayerModel()
+            model.testingArmResumingLoad(at: 6.5)
+            XCTAssertFalse(model.testingPendingLoadPauses)
+            model.noteWindowOpened(.player)
+            model.noteWindowClosed(.player)
+            XCTAssertTrue(model.testingPendingLoadPauses)
+            XCTAssertEqual(model.shuttleRate, 0)
+        }
+        #else
+        throw XCTSkip("PlayerModel is macOS-only; WindowCloseTests covers the pending-load rule on Linux")
+        #endif
+    }
+
+    /// Reopening the window restores this file's frame. Opening a different file does not replay it.
+    func testNewFileDropsPreviousFrameAndReopenRestoresCurrent() async throws {
+        #if os(macOS)
+        let path = FileManager.default.temporaryDirectory
+            .appendingPathComponent("issue36-\(UUID().uuidString).mpg")
+        FileManager.default.createFile(atPath: path.path, contents: Data([0]))
+        defer { try? FileManager.default.removeItem(at: path) }
+        await MainActor.run {
+            let model = PlayerModel()
+            model.testingRetainDisplayedFrame()
+            model.noteWindowOpened(.player)
+            model.noteWindowClosed(.player)
+
+            var restored = 0
+            model.frameHandler = { _ in restored += 1 }
+            XCTAssertEqual(restored, 1)
+
+            restored = 0
+            model.open(url: path)
+            model.frameHandler = nil
+            model.frameHandler = { _ in restored += 1 }
+            XCTAssertEqual(restored, 0)
+        }
+        #else
+        throw XCTSkip("PlayerModel is macOS-only; WindowCloseTests covers frame restore on Linux")
+        #endif
+    }
 }
 
 #if os(macOS)
