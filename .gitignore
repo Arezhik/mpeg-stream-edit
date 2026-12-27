@@ -6,3 +6,8 @@ DerivedData/
 .DS_Store
 dist/
 App/Resources/bin/
+.grok/tdd-state.json
+__pycache__/
+*.pyc
+
+

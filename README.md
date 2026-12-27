@@ -44,7 +44,7 @@ After the copy, every bundled binary and dylib is checked. The build stops if an
 
 ## Working on the code
 
-[AGENTS.md](AGENTS.md) is the rule set. GitHub Copilot reads [.github/copilot-instructions.md](.github/copilot-instructions.md). Behavior changes are test-first ([docs/TDD.md](docs/TDD.md)). After clone:
+[AGENTS.md](AGENTS.md) is the rule set. GitHub Copilot reads [.github/copilot-instructions.md](.github/copilot-instructions.md). Behavior changes are test-first ([docs/TDD.md](docs/TDD.md)). Grok Build enforces that from `.grok/hooks/tdd.json` once this folder is trusted. After clone:
 
 ```bash
 git config core.hooksPath .githooks
