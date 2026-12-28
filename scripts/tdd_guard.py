@@ -28,6 +28,9 @@ EXECUTED = re.compile(
     r"Executed (\d+) tests?, with (?:(\d+) tests? skipped and )?(\d+) failures?"
 )
 COMPILE_ERROR = re.compile(r"Tests/.*\.swift:\d+:\d+: error:")
+SWIFT_FAIL = re.compile(r"✘ Test (\S+)")
+SWIFT_RUN = re.compile(r"Test run with (\d+) tests?")
+DIAGNOSTIC = re.compile(r"([^\s:]+\.(?:swift)):(\d+):(\d+): error:")
 FD_TO_FD = re.compile(r"\d*>&+\d*")
 FILE_WRITE = re.compile(r">>|(?<![&\d])>|tee\b|sed\s+-[^;&|\n]*\bi|perl\s+-[^;&|\n]*\bi")
 SOURCE_TOKEN = re.compile(r"(?:mpeg-stream-edit/)?Sources/[^\s'\"|;]+?\.swift")
@@ -97,13 +100,49 @@ def write_state(root: Path, state: dict) -> None:
 
 
 def failing_test_names(text: str) -> list[str]:
-    """Apple '-[Type method]' or Linux 'Type.method', skipping an empty group."""
+    """Apple '-[Type method]', Linux 'Type.method', or Swift Testing '✘ Test Name'."""
     names: list[str] = []
     for apple, linux in FAIL_CASE.findall(text):
         name = apple or linux
         if name:
             names.append(name)
+    for name in SWIFT_FAIL.findall(text):
+        if name and name != "run":
+            names.append(name)
     return names
+
+def executed_count(text: str) -> int | None:
+    """Last XCTest 'Executed N' plus last Swift Testing 'Test run with N'. 0 is valid."""
+    xc = [int(m.group(1)) for m in EXECUTED.finditer(text)]
+    st = [int(m.group(1)) for m in SWIFT_RUN.finditer(text)]
+    if not xc and not st:
+        return None
+    total = 0
+    if xc:
+        total += xc[-1]
+    if st:
+        total += st[-1]
+    return total
+
+
+def diagnostic_kinds(text: str) -> dict[str, list[str]]:
+    """Classify compile diagnostics into tests / sources / manifest."""
+    kinds: dict[str, list[str]] = {"tests": [], "sources": [], "manifest": []}
+    for match in DIAGNOSTIC.finditer(text):
+        raw = match.group(1).replace("\\", "/")
+        location = f"{raw}:{match.group(2)}:{match.group(3)}"
+        if raw.endswith("Package.swift") or "/Package.swift" in raw:
+            bucket = "manifest"
+        elif raw.startswith("Tests/") or "/Tests/" in f"/{raw}":
+            bucket = "tests"
+        elif raw.startswith("Sources/") or "/Sources/" in f"/{raw}":
+            bucket = "sources"
+        else:
+            continue
+        if location not in kinds[bucket]:
+            kinds[bucket].append(location)
+    return kinds
+
 
 
 def parse_xctest(text: str) -> dict | None:
@@ -167,10 +206,20 @@ def git_swift(root: Path, prefix: str) -> list[str]:
 
 
 def record(root: Path, log: str, exit_code: int, full_suite: bool) -> dict:
-    parsed = parse_xctest(log)
+    """Record Red/Green/partial/none. 0 executed tests records neither Red nor Green.
+    Sources/ or Package.swift compile errors do not advance state.
+    """
     now = datetime.now(timezone.utc).isoformat()
-    compile_names = None if parsed is not None else tests_compile_red(root, log, exit_code)
-    if parsed is None and compile_names is None:
+    names = failing_test_names(log)
+    executed = executed_count(log)
+    kinds = diagnostic_kinds(log)
+    has_test_fail = bool(names)
+    has_test_compile = bool(kinds["tests"])
+    has_source_compile = bool(kinds["sources"] or kinds["manifest"])
+
+    # Sources/ or Package.swift compile error, with no test failure and no Tests/ error,
+    # does not advance state. Check this before the zero-executed rule.
+    if exit_code != 0 and has_source_compile and not has_test_fail and not has_test_compile:
         state = {
             "phase": "none",
             "failing": [],
@@ -179,30 +228,62 @@ def record(root: Path, log: str, exit_code: int, full_suite: bool) -> dict:
             "fullSuite": False,
             "exitCode": exit_code,
             "recordedAt": now,
-            "note": "swift test did not finish an XCTest summary",
+            "note": "Sources/ or Package.swift compile error; state not advanced",
+            "executed": executed if executed is not None else 0,
         }
-    elif parsed is None:
+        write_state(root, state)
+        return state
+
+    # Zero executed tests (and no Tests/ compile error) records neither Red nor Green.
+    if (executed is None or executed == 0) and not has_test_compile:
+        state = {
+            "phase": "none",
+            "failing": [],
+            "testTreeHash": tree_hash(root / "Tests"),
+            "productionTreeHash": tree_hash(root / "Sources"),
+            "fullSuite": False,
+            "exitCode": exit_code,
+            "recordedAt": now,
+            "note": "0 executed tests; recorded neither Red nor Green",
+            "executed": executed if executed is not None else 0,
+        }
+        write_state(root, state)
+        return state
+
+    # Compile error under Tests/ is Red when Tests/ is dirty (existing rule).
+    if has_test_compile and not has_test_fail and exit_code != 0:
+        if git_swift(root, "Tests"):
+            state = {
+                "phase": "red",
+                "failing": kinds["tests"] or ["(compile-error)"],
+                "testTreeHash": tree_hash(root / "Tests"),
+                "productionTreeHash": tree_hash(root / "Sources"),
+                "fullSuite": full_suite,
+                "exitCode": exit_code,
+                "recordedAt": now,
+                "note": "Tests/ compile error",
+                "executed": executed if executed is not None else 0,
+            }
+            write_state(root, state)
+            return state
+
+    # Test failure is Red.
+    if exit_code != 0 and has_test_fail:
         state = {
             "phase": "red",
-            "failing": compile_names,
+            "failing": names,
             "testTreeHash": tree_hash(root / "Tests"),
             "productionTreeHash": tree_hash(root / "Sources"),
             "fullSuite": full_suite,
             "exitCode": exit_code,
             "recordedAt": now,
-            "note": "Tests/ compile error",
+            "executed": executed if executed is not None else 0,
         }
-    elif parsed["failed"] > 0:
-        state = {
-            "phase": "red",
-            "failing": parsed["names"],
-            "testTreeHash": tree_hash(root / "Tests"),
-            "productionTreeHash": tree_hash(root / "Sources"),
-            "fullSuite": full_suite,
-            "exitCode": exit_code,
-            "recordedAt": now,
-        }
-    elif full_suite:
+        write_state(root, state)
+        return state
+
+    # Green only for full suite, exit 0, executed > 0, no failures.
+    if exit_code == 0 and full_suite and executed is not None and executed > 0 and not has_test_fail:
         state = {
             "phase": "green",
             "failing": [],
@@ -211,8 +292,13 @@ def record(root: Path, log: str, exit_code: int, full_suite: bool) -> dict:
             "fullSuite": True,
             "exitCode": exit_code,
             "recordedAt": now,
+            "executed": executed,
         }
-    else:
+        write_state(root, state)
+        return state
+
+    # Filtered pass is partial.
+    if exit_code == 0 and not full_suite and executed is not None and executed > 0 and not has_test_fail:
         state = {
             "phase": "partial",
             "failing": [],
@@ -222,9 +308,26 @@ def record(root: Path, log: str, exit_code: int, full_suite: bool) -> dict:
             "exitCode": exit_code,
             "recordedAt": now,
             "note": "filtered run passed; full suite has not",
+            "executed": executed,
         }
+        write_state(root, state)
+        return state
+
+    # Fallback: none
+    state = {
+        "phase": "none",
+        "failing": [],
+        "testTreeHash": tree_hash(root / "Tests"),
+        "productionTreeHash": tree_hash(root / "Sources"),
+        "fullSuite": False,
+        "exitCode": exit_code,
+        "recordedAt": now,
+        "note": "run was not a recordable Red or Green",
+        "executed": executed if executed is not None else 0,
+    }
     write_state(root, state)
     return state
+
 
 
 def red_reason(root: Path, state: dict | None) -> str | None:
@@ -663,6 +766,40 @@ def self_test() -> int:
     state = record(zero_exit, compile_log, 0, True)
     assert state["phase"] == "none", state
     assert state["failing"] == []
+
+    # Swift Testing Red
+    st_fail = "✘ Test PlayerBridgeTests/example()\nTest run with 1 test in 0.1 seconds\n"
+    state = record(make_repo("tdd-st-red-"), st_fail, 1, True)
+    assert state["phase"] == "red", state
+    assert "PlayerBridgeTests/example()" in state["failing"]
+
+    # Swift Testing Green (full)
+    st_pass = "Test run with 2 tests in 0.1 seconds\n"
+    state = record(make_repo("tdd-st-green-"), st_pass, 0, True)
+    assert state["phase"] == "green", state
+    assert state.get("executed") == 2
+
+    # Mixed: XCTest pass + Swift Testing fail stays Red
+    mixed = (
+        "Executed 3 tests, with 0 failures (0 unexpected) in 0.1 seconds\n"
+        "✘ Test MediaCoreTests/characterization()\n"
+        "Test run with 1 test in 0.05 seconds\n"
+    )
+    state = record(make_repo("tdd-mixed-"), mixed, 1, True)
+    assert state["phase"] == "red", state
+    assert any("characterization" in n for n in state["failing"])
+
+    # 0 executed rejected
+    zero = "Executed 0 tests, with 0 failures\n"
+    state = record(make_repo("tdd-zero-exec-"), zero, 0, True)
+    assert state["phase"] == "none", state
+    assert "0 executed" in (state.get("note") or "")
+
+    # Package.swift compile does not advance
+    pkg_log = "Package.swift:1:1: error: cannot find 'Missing'\n"
+    state = record(make_repo("tdd-pkg-"), pkg_log, 1, True)
+    assert state["phase"] == "none", state
+    assert "not advanced" in (state.get("note") or "")
 
     print("tdd-guard self-test passed")
     return 0
