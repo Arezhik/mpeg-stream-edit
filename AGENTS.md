@@ -40,7 +40,7 @@ Read this before the first change. Product history is in [docs/HANDOFF.md](docs/
 
 ## Tests first
 
-Behavior changes in `MediaCore`, `ProcessRunner`, or `PlayerBridge` are test-first. The Grok hook and the reason [tdd-guard](https://github.com/nizos/tdd-guard) is not installed are in [docs/TDD.md](docs/TDD.md).
+Behavior changes in `MediaCore`, `ProcessRunner`, or `PlayerBridge` are test-first (XCTest or Swift Testing). The Grok hook and the reason [tdd-guard](https://github.com/nizos/tdd-guard) is not installed are in [docs/TDD.md](docs/TDD.md).
 
 1. Add or change an XCTest. Use a small generated fixture. Do not commit real media.
 2. Run `scripts/tdd-xctest.sh`. It must fail because the behavior is missing.

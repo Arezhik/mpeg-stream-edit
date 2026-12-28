@@ -1,6 +1,6 @@
 # Test-first development
 
-Behavior changes in `MediaCore`, `ProcessRunner`, and `PlayerBridge` start from a failing XCTest. The test is the spec. Implementation is the smallest change that makes that test pass.
+Behavior changes in `MediaCore`, `ProcessRunner`, and `PlayerBridge` start from a failing XCTest or Swift Testing (`@Test`) case. The test is the spec. Implementation is the smallest change that makes that test pass.
 
 ## Where enforcement lives
 
@@ -49,6 +49,8 @@ Use small generated fixtures. Do not commit real MPEG-2, VOB, or TS files.
 - A hook that crashes, times out, or is not trusted fails open. Grok will not block the edit. `Stop` is the second check, and after several blocks Grok ends the turn anyway.
 - A Python or `sed` one-liner that writes `Sources` without `>` can slip past `PreToolUse`. The commit hook still requires a test file in the same commit.
 - The gate cannot tell whether you implemented more than the failing test asked. It only enforces red, then green.
+
+Swift Testing (`@Test`, `#expect`) is scored alongside XCTest. A run that executes 0 tests records neither Red nor Green. A compile error in `Sources/` or `Package.swift` (with no test failure and no `Tests/` error) does not advance the state. A Green suite still does not unlock `Sources` edits; production changes require a current Red from a dirty `Tests/` tree. See `scripts/tdd_guard.py` and `scripts/swift-outline.py`.
 - `.grok/tdd-state.json` is local. Do not commit it.
 
 Check the gate without Swift:

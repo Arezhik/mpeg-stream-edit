@@ -43,3 +43,16 @@ targets:
         basedOnDependencyAnalysis: false
         script: |
           if [ "${BUNDLE_DEPS:-0}" = "1" ]; then "$SRCROOT/../scripts/bundle-deps.sh" "$TARGET_BUILD_DIR/$FULL_PRODUCT_NAME"; fi
+
+  MPEGStreamEditUITests:
+    type: bundle.ui-testing
+    platform: macOS
+    sources:
+      - path: MPEGStreamEditUITests
+    dependencies:
+      - target: MPEGStreamEdit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.arezhik.MPEGStreamEditUITests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: MPEGStreamEdit
