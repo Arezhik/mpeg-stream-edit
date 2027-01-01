@@ -50,6 +50,10 @@ Behavior changes in `MediaCore`, `ProcessRunner`, or `PlayerBridge` are test-fir
 
 `scripts/check-tdd-tests.sh` fails a change that edits `Sources/**/*.swift` without also editing `Tests/**/*.swift`. A real exception needs `TDD-exception:` in the commit message. `App/` is outside that check. Move testable decisions into the package.
 
+## Playback and seeking changes
+
+Before proposing or implementing a seek, frame-step, GOP-step, shuttle, or demuxer fix, read [docs/PLAYBACK-DIAGNOSTICS.md](docs/PLAYBACK-DIAGNOSTICS.md). Check upstream ffmpeg, ffprobe, and libmpv behavior; verify command return codes and live logs such as `time-pos`, `demuxer-start-time`, mpv prefixes, and render/update flags; and separate code-proven defects from runtime hypotheses. A PR in this area must pass `NavDiagnosticTests` and the relevant navigation tests.
+
 ## Tests
 
 ```bash

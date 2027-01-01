@@ -381,9 +381,9 @@ private final class KeyTarget: @unchecked Sendable {
     }
 
     /// True when this window handled the key and the monitor should swallow it.
-    func consume(keyCode: UInt16, characters: String?, repeated: Bool, command: Bool, windowNumber: Int) -> Bool {
+    func consume(keyCode: UInt16, characters: String?, repeated: Bool, command: Bool, option: Bool, shift: Bool, windowNumber: Int) -> Bool {
         if command { return false }
-        guard let action = Self.action(keyCode: keyCode, characters: characters?.lowercased(), repeated: repeated) else {
+        guard let action = Self.action(keyCode: keyCode, characters: characters?.lowercased(), repeated: repeated, option: option, shift: shift) else {
             return false
         }
         return MainActor.assumeIsolated {
@@ -402,6 +402,12 @@ private final class KeyTarget: @unchecked Sendable {
                 model.setOutAtPlayhead()
             case .deleteSelection:
                 model.deleteSelection()
+            case .goToMark(let edge):
+                model.goToMark(edge)
+            case .cancelSelection:
+                model.cancelSelection()
+            case .extendSelection(let direction):
+                model.extendSelection(direction: direction)
             }
             return true
         }
@@ -413,15 +419,35 @@ private final class KeyTarget: @unchecked Sendable {
         case markIn
         case markOut
         case deleteSelection
+        case goToMark(MarkJumpEdge)
+        case cancelSelection
+        case extendSelection(SelectionDirection)
     }
 
-    private static func action(keyCode: UInt16, characters: String?, repeated: Bool) -> Action? {
+    private static func action(keyCode: UInt16, characters: String?, repeated: Bool, option: Bool, shift: Bool) -> Action? {
+        if option {
+            switch keyCode {
+            case 123: return repeated ? nil : .goToMark(.markIn)
+            case 124: return repeated ? nil : .goToMark(.markOut)
+            default: break
+            }
+        }
+        if shift {
+            switch keyCode {
+            case 123: return .extendSelection(.backward)
+            case 124: return .extendSelection(.forward)
+            case 125: return .extendSelection(.forward)
+            case 126: return .extendSelection(.backward)
+            default: break
+            }
+        }
         if let key = ArrowKeys.transport(keyCode) {
             return .transport(key)
         }
         switch keyCode {
         case 49: return repeated ? nil : .transport(.space)
         case 51, 117: return .deleteSelection
+        case 7: return repeated ? nil : .cancelSelection
         default: break
         }
         switch characters {
@@ -455,6 +481,8 @@ private final class KeyMonitor {
                 characters: event.charactersIgnoringModifiers,
                 repeated: event.isARepeat,
                 command: event.modifierFlags.contains(.command),
+                option: event.modifierFlags.contains(.option),
+                shift: event.modifierFlags.contains(.shift),
                 windowNumber: event.windowNumber
             )
             return consumed ? nil : event

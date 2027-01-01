@@ -24,6 +24,8 @@ Apple Silicon macOS app that replaces MPEG Streamclip for one job: open MPEG-2, 
 - Keep types that cross actors `Sendable`.
 - Say what a Mac still has to confirm. Arezhik merges only after that.
 
+For seek, frame-step, GOP-step, shuttle, or demuxer changes, follow [docs/PLAYBACK-DIAGNOSTICS.md](../docs/PLAYBACK-DIAGNOSTICS.md): verify upstream ffmpeg/ffprobe/libmpv behavior, command return codes, live runtime logs, and separate proven defects from hypotheses. Pass `NavDiagnosticTests` and relevant navigation tests.
+
 ## Layout
 
 - `Sources/MediaCore` — timeline, marks, export plan.

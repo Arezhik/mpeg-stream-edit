@@ -16,6 +16,62 @@ public enum TransportCommand: Equatable, Sendable {
     case frameStep(Int)
 }
 
+public enum MarkJumpEdge: Equatable, Sendable {
+    case markIn
+    case markOut
+}
+
+public enum MarkJumpTarget {
+    public static func time(edge: MarkJumpEdge, inMark: TimeInterval?, outMark: TimeInterval?) -> TimeInterval? {
+        switch edge {
+        case .markIn:
+            return inMark
+        case .markOut:
+            return outMark
+        }
+    }
+}
+
+public enum SelectionDirection: Equatable, Sendable {
+    case backward
+    case forward
+}
+
+public struct SelectionMarks: Equatable, Sendable {
+    public var inMark: TimeInterval?
+    public var outMark: TimeInterval?
+
+    public init(inMark: TimeInterval?, outMark: TimeInterval?) {
+        self.inMark = inMark
+        self.outMark = outMark
+    }
+}
+
+public enum SelectionControl {
+    public static func cancel(inMark: TimeInterval?, outMark: TimeInterval?) -> SelectionMarks {
+        SelectionMarks(inMark: nil, outMark: nil)
+    }
+
+    public static func extend(
+        direction: SelectionDirection,
+        at: TimeInterval,
+        inMark: TimeInterval?,
+        outMark: TimeInterval?,
+        amount: TimeInterval,
+        duration: TimeInterval
+    ) -> SelectionMarks {
+        let clampedDuration = max(duration, 0)
+        switch direction {
+        case .backward:
+            let lower = max((inMark ?? at) - amount, 0)
+            return SelectionMarks(inMark: lower, outMark: outMark ?? at)
+        case .forward:
+            let upper = min((outMark ?? at) + amount, clampedDuration)
+            return SelectionMarks(inMark: inMark ?? at, outMark: upper)
+        }
+    }
+}
+
 /// J/K/L shuttle. Same direction doubles through 1, 2, 4, 8 and stays at 8.
 /// The opposite direction halves while the magnitude is above 1x, then flips to 1x.
 /// K and a playing Space pause.
