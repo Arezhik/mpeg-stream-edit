@@ -38,6 +38,13 @@ public final class PlayerModel {
             engine.setClosedCaptionsVisible(showClosedCaptions)
         }
     }
+    /// Saved in UserDefaults across launches. Default off.
+    public var preserveGOPs = PreserveGOPsControl.defaultPreserveGOPs {
+        didSet {
+            guard preserveGOPs != oldValue else { return }
+            PreserveGOPsControl.savePreserveGOPs(preserveGOPs, to: .standard)
+        }
+    }
     /// True only when this file is known to have captions. Unknown and absent stay false.
     public private(set) var captionsPresent = false
 
@@ -124,6 +131,7 @@ public final class PlayerModel {
         engine = MPVEngine()
         let showCaptions = CaptionControl.loadShowCaptions(from: .standard)
         showClosedCaptions = showCaptions
+        preserveGOPs = PreserveGOPsControl.loadPreserveGOPs(from: .standard)
         box.bind(self)
         let box = self.box
         engine.onSnapshot = { box.apply($0) }
@@ -485,7 +493,13 @@ public final class PlayerModel {
         guard let start = inMark, let end = outMark else { return }
         let bounds: CutRange
         if let asset {
-            guard let expanded = timeline.cutBounds(inMark: start, outMark: end, asset: asset, fps: fps) else {
+            guard let expanded = timeline.cutBounds(
+                inMark: start,
+                outMark: end,
+                asset: asset,
+                fps: fps,
+                preserveGOPs: preserveGOPs
+            ) else {
                 return
             }
             bounds = expanded

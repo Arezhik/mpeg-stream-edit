@@ -224,6 +224,22 @@ final class TimelineFollowTests: XCTestCase {
         XCTAssertEqual(beforeFirst?.end, 4)
     }
 
+    func testCutBoundsPreserveGOPsKeepsChosenMarks() {
+        let timeline = ProjectTimeline.whole(url: file, duration: 10)
+        let clip = asset(keys: [0, 1, 2.5, 4])
+
+        let preserved = timeline.cutBounds(
+            inMark: 1.2,
+            outMark: 3,
+            asset: clip,
+            fps: 10,
+            preserveGOPs: true
+        )
+
+        XCTAssertEqual(preserved?.start, 1.2)
+        XCTAssertEqual(preserved?.end, 3)
+    }
+
     func testCutBoundsAfterAnEarlierCutLeavesStoredMarksAlone() {
         let timeline = cutMiddle()
         let storedIn = 2.1

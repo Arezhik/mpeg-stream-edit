@@ -161,11 +161,20 @@ extension ProjectTimeline {
         inMark: TimeInterval,
         outMark: TimeInterval,
         asset: MediaAsset,
-        fps: Double
+        fps: Double,
+        preserveGOPs: Bool = false
     ) -> CutRange? {
         guard inMark < outMark else { return nil }
+        if preserveGOPs {
+            return endCutRange(from: inMark, to: outMark)
+        }
         let start = snapMark(at: inMark, direction: .backward, asset: asset, fps: fps).timelineTime
         let end = snapMark(at: outMark, direction: .forward, asset: asset, fps: fps).timelineTime
+        guard end - start > editSliver else { return nil }
+        return CutRange(start: start, end: end)
+    }
+
+    private func endCutRange(from start: TimeInterval, to end: TimeInterval) -> CutRange? {
         guard end - start > editSliver else { return nil }
         return CutRange(start: start, end: end)
     }

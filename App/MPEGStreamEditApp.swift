@@ -79,6 +79,8 @@ struct MPEGStreamEditApp: App {
                 Toggle(CaptionControl.menuTitle, isOn: showClosedCaptionsBinding)
                     .keyboardShortcut("c", modifiers: [.command, .option])
                     .accessibilityIdentifier("mpegStreamEdit.menu.showClosedCaptions")
+                Toggle(PreserveGOPsControl.menuTitle, isOn: preserveGOPsBinding)
+                    .accessibilityIdentifier("mpegStreamEdit.menu.preserveGOPs")
             }
         }
 
@@ -92,6 +94,8 @@ struct MPEGStreamEditApp: App {
             Form {
                 Toggle(CaptionControl.settingsTitle, isOn: showClosedCaptionsBinding)
                     .accessibilityIdentifier("mpegStreamEdit.settings.showClosedCaptions")
+                Toggle(PreserveGOPsControl.settingsTitle, isOn: preserveGOPsBinding)
+                    .accessibilityIdentifier("mpegStreamEdit.settings.preserveGOPs")
             }
             .padding(20)
             .frame(width: 360)
@@ -133,6 +137,13 @@ struct MPEGStreamEditApp: App {
         Binding(
             get: { model.showClosedCaptions },
             set: { model.showClosedCaptions = $0 }
+        )
+    }
+
+    private var preserveGOPsBinding: Binding<Bool> {
+        Binding(
+            get: { model.preserveGOPs },
+            set: { model.preserveGOPs = $0 }
         )
     }
 }
