@@ -51,6 +51,7 @@ public struct MediaAsset: Equatable, Sendable {
     public let streams: [MediaStream]
     /// Sorted, unique packet times for the video stream. Empty when the file has no index.
     public let keyframes: [TimeInterval]
+    public let timecodeBreaks: [TimecodeBreak]
     /// True when the first video stream's `field_order` is `tt`, `bb`, `tb`, or `bt`.
     public let isInterlaced: Bool
 
@@ -61,7 +62,8 @@ public struct MediaAsset: Equatable, Sendable {
         bitrate: Int64?,
         streams: [MediaStream],
         keyframes: [TimeInterval],
-        isInterlaced: Bool = false
+        isInterlaced: Bool = false,
+        timecodeBreaks: [TimecodeBreak] = []
     ) {
         self.url = url
         self.formatName = formatName
@@ -71,6 +73,7 @@ public struct MediaAsset: Equatable, Sendable {
         var seen = Set<TimeInterval>()
         self.keyframes = keyframes.filter { seen.insert($0).inserted }.sorted()
         self.isInterlaced = isInterlaced
+        self.timecodeBreaks = timecodeBreaks
     }
 
     /// New keyframe index. Probe facts, including `isInterlaced`, stay as they are.
@@ -82,7 +85,21 @@ public struct MediaAsset: Equatable, Sendable {
             bitrate: bitrate,
             streams: streams,
             keyframes: keyframes,
-            isInterlaced: isInterlaced
+            isInterlaced: isInterlaced,
+            timecodeBreaks: timecodeBreaks
+        )
+    }
+
+    public func replacingTimecodeBreaks(_ timecodeBreaks: [TimecodeBreak]) -> MediaAsset {
+        MediaAsset(
+            url: url,
+            formatName: formatName,
+            duration: duration,
+            bitrate: bitrate,
+            streams: streams,
+            keyframes: keyframes,
+            isInterlaced: isInterlaced,
+            timecodeBreaks: timecodeBreaks
         )
     }
 
@@ -173,11 +190,58 @@ public struct EditSegment: Identifiable, Equatable, Sendable {
     }
 }
 
+public struct TimecodeBreak: Equatable, Sendable, Identifiable {
+    public var id: String {
+        "\(previousPTS)-\(nextPTS)"
+    }
+    public let previousPTS: TimeInterval
+    public let nextPTS: TimeInterval
+    public let delta: TimeInterval
+
+    public init(previousPTS: TimeInterval, nextPTS: TimeInterval) {
+        self.previousPTS = previousPTS
+        self.nextPTS = nextPTS
+        self.delta = nextPTS - previousPTS
+    }
+}
+
 public struct TimelinePoint: Equatable, Sendable {
     public var segmentID: UUID
     public var sourceURL: URL
     public var sourceTime: TimeInterval
     public var timelineTime: TimeInterval
+}
+
+public struct TimelineSegmentRow: Equatable, Identifiable, Sendable {
+    public var id: UUID
+    public var segmentID: UUID
+    public var sourceName: String
+    public var timelineStart: TimeInterval
+    public var timelineEnd: TimeInterval
+    public var sourceIn: TimeInterval
+    public var sourceOut: TimeInterval
+
+    public var duration: TimeInterval {
+        timelineEnd - timelineStart
+    }
+
+    public init(
+        id: UUID = UUID(),
+        segmentID: UUID,
+        sourceName: String,
+        timelineStart: TimeInterval,
+        timelineEnd: TimeInterval,
+        sourceIn: TimeInterval,
+        sourceOut: TimeInterval
+    ) {
+        self.id = id
+        self.segmentID = segmentID
+        self.sourceName = sourceName
+        self.timelineStart = timelineStart
+        self.timelineEnd = timelineEnd
+        self.sourceIn = sourceIn
+        self.sourceOut = sourceOut
+    }
 }
 
 /// Kept spans in play order. Timeline time is the concatenation of those spans.
@@ -189,15 +253,19 @@ public struct ProjectTimeline: Equatable, Sendable {
     public var selectedStreamIndices: Set<Int>
     /// Broken DVD timestamps are the common case, so repair is on unless turned off.
     public var fixTimecodeBreaks: Bool
+    /// Preserve packet frames instead of dropping them when repairing timestamp jumps.
+    public var preserveFramesOnTimecodeBreaks: Bool
 
     public init(
         segments: [EditSegment] = [],
         selectedStreamIndices: Set<Int> = [],
-        fixTimecodeBreaks: Bool = true
+        fixTimecodeBreaks: Bool = true,
+        preserveFramesOnTimecodeBreaks: Bool = false
     ) {
         self.segments = segments
         self.selectedStreamIndices = selectedStreamIndices
         self.fixTimecodeBreaks = fixTimecodeBreaks
+        self.preserveFramesOnTimecodeBreaks = preserveFramesOnTimecodeBreaks
     }
 
     public static func whole(url: URL, duration: TimeInterval) -> ProjectTimeline {
@@ -206,6 +274,26 @@ public struct ProjectTimeline: Equatable, Sendable {
 
     public var duration: TimeInterval {
         segments.reduce(0) { $0 + $1.duration }
+    }
+
+    public var segmentRows: [TimelineSegmentRow] {
+        var cursor = 0.0
+        var rows: [TimelineSegmentRow] = []
+        for segment in segments {
+            let start = cursor
+            let end = start + segment.duration
+            cursor = end
+            rows.append(TimelineSegmentRow(
+                id: segment.id,
+                segmentID: segment.id,
+                sourceName: segment.sourceURL.lastPathComponent,
+                timelineStart: start,
+                timelineEnd: end,
+                sourceIn: segment.inPoint,
+                sourceOut: segment.outPoint
+            ))
+        }
+        return rows
     }
 
     public func point(at timelineTime: TimeInterval) -> TimelinePoint? {

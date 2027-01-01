@@ -17,6 +17,22 @@ final class MediaCoreTests: XCTestCase {
         EditSegment(sourceURL: URL(fileURLWithPath: path), inPoint: start, outPoint: end)
     }
 
+    func testEditSegmentRowsAreInTimelineOrderAndUpdateAfterCut() {
+        let url = URL(fileURLWithPath: "/tmp/test.mpg")
+        var timeline = ProjectTimeline.whole(url: url, duration: 10)
+
+        timeline.remove(from: 3, to: 7)
+        let rows = timeline.segmentRows
+
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertEqual(rows[0].timelineStart, 0)
+        XCTAssertEqual(rows[0].sourceIn, 0)
+        XCTAssertEqual(rows[0].sourceOut, 3)
+        XCTAssertEqual(rows[1].timelineStart, 3)
+        XCTAssertEqual(rows[1].sourceIn, 7)
+        XCTAssertEqual(rows[1].sourceOut, 10)
+    }
+
     private func containsSequence(_ args: [String], _ sequence: [String]) -> Bool {
         guard sequence.count <= args.count else { return false }
         if sequence.isEmpty { return true }

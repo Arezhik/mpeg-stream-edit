@@ -293,18 +293,40 @@ final class EditHistoryTests: XCTestCase {
         XCTAssertFalse(history.canUndo)
     }
 
-    func testLimitIsOne() {
-        XCTAssertEqual(EditHistory.limit, 1)
+    func testLimitIsTenAndRedoRestoresUndoneAction() {
+        XCTAssertEqual(EditHistory.limit, 10)
         let timeline = ProjectTimeline.whole(url: file, duration: 10)
-        let first = state(marks: MarkPair(inMark: nil, outMark: nil), timeline: timeline, playhead: 1)
-        let second = state(marks: MarkPair(inMark: 1, outMark: nil), timeline: timeline, playhead: 1)
-        let third = state(marks: MarkPair(inMark: 1, outMark: 4), timeline: timeline, playhead: 4)
         var history = EditHistory()
-        XCTAssertTrue(history.record(action: .markIn, before: first, after: second))
-        XCTAssertTrue(history.record(action: .markOut, before: second, after: third))
-        XCTAssertEqual(history.undoMenuTitle, "Undo Mark Out")
-        _ = history.undo()
+        var before = state(
+            marks: MarkPair(inMark: nil, outMark: nil),
+            timeline: timeline,
+            playhead: 0
+        )
+
+        for index in 1...12 {
+            let after = state(
+                marks: MarkPair(inMark: TimeInterval(index), outMark: nil),
+                timeline: timeline,
+                playhead: TimeInterval(index)
+            )
+            XCTAssertTrue(history.record(action: .markIn, before: before, after: after))
+            before = after
+        }
+
+        for _ in 0..<10 {
+            XCTAssertNotNil(history.undo())
+        }
+        XCTAssertFalse(history.canUndo)
+        XCTAssertFalse(history.canRedo)
         XCTAssertNil(history.undo())
+
+        XCTAssertNotNil(history.redo())
+        XCTAssertTrue(history.canRedo)
+        XCTAssertTrue(history.canUndo)
+        XCTAssertEqual(history.redoMenuTitle, "Redo Mark In")
+
+        _ = history.redo()
+        XCTAssertEqual(history.undoMenuTitle, "Undo Mark In")
     }
 
     private func state(

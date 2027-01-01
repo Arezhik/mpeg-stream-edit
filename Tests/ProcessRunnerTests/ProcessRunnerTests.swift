@@ -126,6 +126,24 @@ final class ProcessRunnerTests: XCTestCase {
         XCTAssertNil(ProbeDecode.startTime(fromJSON: "{\"format\":{}}"))
     }
 
+    func testTimecodeBreakDetectorFindsLargePTSJumpsOnly() {
+        let output = """
+        0.000000
+        0.033367
+        0.066734
+        2.066734
+        2.100101
+        0.100101
+        0.133468
+        """
+        let breaks = ProbeDecode.timecodeBreaks(from: output, threshold: 1.0)
+        XCTAssertEqual(breaks.count, 2)
+        XCTAssertEqual(breaks[0].previousPTS, 0.066734, accuracy: 0.000001)
+        XCTAssertEqual(breaks[0].nextPTS, 2.066734, accuracy: 0.000001)
+        XCTAssertEqual(breaks[1].previousPTS, 2.100101, accuracy: 0.000001)
+        XCTAssertEqual(breaks[1].nextPTS, 0.100101, accuracy: 0.000001)
+    }
+
     func testInvalidProbeJSONThrows() {
         XCTAssertThrowsError(try ProbeDecode.asset(json: "nope", url: URL(fileURLWithPath: "/in.mpg"))) { error in
             XCTAssertEqual(error as? ProbeError, .invalidJSON)

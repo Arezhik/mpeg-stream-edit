@@ -110,6 +110,18 @@ public struct FFprobeService: Sendable {
         } catch {
             keyframes = []
         }
+        var timecodeBreaks: [TimecodeBreak] = []
+        do {
+            let packets = try await run([
+                "-v", "quiet", "-select_streams", "v:0", "-show_entries",
+                "packet=pts_time", "-of", "csv=p=0", path,
+            ])
+            timecodeBreaks = ProbeDecode.timecodeBreaks(from: packets.stdout)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            timecodeBreaks = []
+        }
         let offset = ProbeDecode.appliedRebaseOffset(raw: raw, startTime: start)
         let reported = MediaAsset(
             url: asset.url,
@@ -118,7 +130,8 @@ public struct FFprobeService: Sendable {
             bitrate: asset.bitrate,
             streams: asset.streams,
             keyframes: keyframes,
-            isInterlaced: asset.isInterlaced
+            isInterlaced: asset.isInterlaced,
+            timecodeBreaks: timecodeBreaks
         )
         let diagnostics = ProbeDiagnostics(
             formatName: facts.formatName ?? asset.formatName,

@@ -256,4 +256,22 @@ enum ProbeDecode {
         if first + 0.05 < start { return 0 }
         return start
     }
+
+    static func timecodeBreaks(from output: String, threshold: TimeInterval = 1.0) -> [TimecodeBreak] {
+        var previous: TimeInterval?
+        var found: [TimecodeBreak] = []
+        for line in output.split(whereSeparator: \.isNewline) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            let field = trimmed.split(separator: ",", maxSplits: 1).first.map(String.init) ?? trimmed
+            guard let current = finiteTime(field) else { continue }
+            if let previous,
+               abs(current - previous) >= threshold,
+               current.isFinite,
+               previous.isFinite {
+                found.append(TimecodeBreak(previousPTS: previous, nextPTS: current))
+            }
+            previous = current
+        }
+        return found
+    }
 }

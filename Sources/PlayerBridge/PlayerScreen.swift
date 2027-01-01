@@ -44,6 +44,8 @@ public struct PlayerScreen: View {
             fileNameBar
             video
             TimelineScrubber(model: model)
+            editSegmentList
+            timecodeBreakList
             editStrip
             transport
         }
@@ -149,6 +151,91 @@ public struct PlayerScreen: View {
             }
         }
         .padding(24)
+    }
+
+    private var timecodeBreakList: some View {
+        Group {
+            if !model.timecodeBreaks.isEmpty {
+                VStack(spacing: 4) {
+                    HStack {
+                        Text("Timecode Breaks")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text("\(model.timecodeBreaks.count)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(model.timecodeBreaks) { breakItem in
+                                Button {
+                                    model.seek(to: breakItem.previousPTS)
+                                } label: {
+                                    Text(TimecodeFormat.string(seconds: breakItem.previousPTS, fps: model.fps))
+                                        .font(.system(.caption, design: .monospaced))
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 4)
+                                }
+                                .buttonStyle(.bordered)
+                                .help("PTS \(breakItem.previousPTS) jumps to \(breakItem.nextPTS)")
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Color(nsColor: .controlBackgroundColor))
+                .overlay(alignment: .top) { Divider() }
+            }
+        }
+    }
+
+    private var editSegmentList: some View {
+        Group {
+            if model.editSegmentRows.count > 1 {
+                VStack(spacing: 0) {
+                    HStack {
+                        Text("Kept Segments")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text("\(model.editSegmentRows.count)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 4)
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(model.editSegmentRows) { row in
+                                Button {
+                                    model.seek(to: row.timelineStart)
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(row.sourceName)
+                                            .font(.caption)
+                                            .lineLimit(1)
+                                        Text(TimecodeFormat.string(seconds: row.timelineStart, fps: model.fps))
+                                            .font(.system(.caption2, design: .monospaced))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 5)
+                                }
+                                .buttonStyle(.bordered)
+                                .help("Double-click-equivalent: seek to this kept segment")
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 6)
+                    }
+                }
+                .background(Color(nsColor: .controlBackgroundColor))
+                .overlay(alignment: .top) { Divider() }
+            }
+        }
     }
 
     private var fileNameBar: some View {

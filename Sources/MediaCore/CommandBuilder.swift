@@ -120,7 +120,10 @@ public enum CommandBuilder {
 
         try rejectSource(outputPath, sources: inputs)
         var join = ["-nostdin", "-y", "-f", "concat", "-safe", "0", "-i", listPath, "-map", "0", "-c", "copy"]
-        join += outputRepair(timeline.fixTimecodeBreaks)
+        join += outputRepair(
+            timeline.fixTimecodeBreaks,
+            preserveFrames: timeline.preserveFramesOnTimecodeBreaks
+        )
         if let muxer = programStreamMuxer(for: outputPath) {
             join += ["-f", muxer]
         }
@@ -213,7 +216,10 @@ public enum CommandBuilder {
         args += ["-ss", timestamp(segment.inPoint), "-i", segment.sourceURL.path, "-t", timestamp(segment.duration)]
         args += streamMaps(timeline)
         args += ["-c", "copy"]
-        args += outputRepair(timeline.fixTimecodeBreaks)
+        args += outputRepair(
+            timeline.fixTimecodeBreaks,
+            preserveFrames: timeline.preserveFramesOnTimecodeBreaks
+        )
         if let format {
             args += ["-f", format]
         }
@@ -299,9 +305,13 @@ public enum CommandBuilder {
         return ["-fflags", "+genpts+igndts", "-err_detect", "ignore_err"]
     }
 
-    private static func outputRepair(_ enabled: Bool) -> [String] {
+    private static func outputRepair(_ enabled: Bool, preserveFrames: Bool) -> [String] {
         guard enabled else { return [] }
-        return ["-avoid_negative_ts", "make_zero"]
+        var args = ["-avoid_negative_ts", "make_zero"]
+        if preserveFrames {
+            args += ["-fps_mode", "passthrough"]
+        }
+        return args
     }
 
     private static func validate(_ timeline: ProjectTimeline) throws {

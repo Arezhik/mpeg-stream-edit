@@ -61,6 +61,8 @@ enum ExportPhase: Equatable {
 final class ExportRun {
     var choice: ExportChoice = .trim
     var deinterlace = false
+    var fixTimecodeBreaks = true
+    var preserveFramesOnTimecodeBreaks = false
     var fraction = 0.0
     var speed: String?
     var phase: ExportPhase = .idle
@@ -93,8 +95,11 @@ final class ExportRun {
         let panel = makePanel(snapshot.timeline)
         guard panel.runModal() == .OK, let url = panel.url else { return }
         let scratch = ExportPrep.makeScratch(segmentCount: snapshot.timeline.segments.count)
+        var preparedTimeline = snapshot.timeline
+        preparedTimeline.fixTimecodeBreaks = fixTimecodeBreaks
+        preparedTimeline.preserveFramesOnTimecodeBreaks = preserveFramesOnTimecodeBreaks
         switch ExportPrep.prepare(
-            timeline: snapshot.timeline,
+            timeline: preparedTimeline,
             preset: choice.preset(deinterlace: deinterlace),
             outputPath: url.path,
             streams: snapshot.streams,
@@ -243,6 +248,12 @@ struct ExportSheet: View {
                     .disabled(run.phase == .running)
                     .onChange(of: run.deinterlace) { _, _ in run.discardPending() }
             }
+            Toggle("Fix Timecode Breaks", isOn: $run.fixTimecodeBreaks)
+                .disabled(run.phase == .running)
+                .onChange(of: run.fixTimecodeBreaks) { _, _ in run.discardPending() }
+            Toggle("Preserve Frames", isOn: $run.preserveFramesOnTimecodeBreaks)
+                .disabled(run.phase == .running || !run.fixTimecodeBreaks)
+                .onChange(of: run.preserveFramesOnTimecodeBreaks) { _, _ in run.discardPending() }
 
             Text(summary)
                 .font(.callout)
