@@ -30,11 +30,13 @@ import SwiftUI
 
 public struct PlayerScreen: View {
     @Bindable var model: PlayerModel
+    private let cutFocus: CutCommandFocus
     @State private var showingExport = false
     @State private var exportRun = ExportRun()
 
-    public init(model: PlayerModel) {
+    public init(model: PlayerModel, cutFocus: CutCommandFocus? = nil) {
         self.model = model
+        self.cutFocus = cutFocus ?? CutCommandFocus()
     }
 
     public var body: some View {
@@ -73,7 +75,7 @@ public struct PlayerScreen: View {
         GeometryReader { geo in
             ZStack {
                 Color.black
-                PlayerMetalRepresentable(model: model)
+                PlayerMetalRepresentable(model: model, cutFocus: cutFocus)
                 if model.showDamageBanner {
                     VStack {
                         Text("Broken timestamps. Playback continues.")
@@ -306,6 +308,7 @@ public struct PlayerScreen: View {
 
 private struct PlayerMetalRepresentable: NSViewRepresentable {
     var model: PlayerModel
+    var cutFocus: CutCommandFocus
 
     func makeNSView(context: Context) -> MetalVideoView {
         let view = MetalVideoView()
@@ -346,13 +349,14 @@ private struct PlayerMetalRepresentable: NSViewRepresentable {
     private func bindWindow(_ view: MetalVideoView, context: Context) {
         let coordinator = context.coordinator
         let model = model
+        let cutFocus = cutFocus
         view.onWindowChange = { [weak view, weak coordinator, weak model] in
             MainActor.assumeIsolated {
                 guard let view, let coordinator, let model else { return }
-                coordinator.install(model: model, view: view)
+                coordinator.install(model: model, view: view, cutFocus: cutFocus)
             }
         }
-        coordinator.install(model: model, view: view)
+        coordinator.install(model: model, view: view, cutFocus: cutFocus)
     }
 
     func makeCoordinator() -> KeyMonitor { KeyMonitor() }
@@ -362,10 +366,14 @@ private struct PlayerMetalRepresentable: NSViewRepresentable {
 private final class KeyTarget: @unchecked Sendable {
     nonisolated(unsafe) weak var model: PlayerModel?
     nonisolated(unsafe) weak var view: NSView?
+    nonisolated(unsafe) var cutFocus: CutCommandFocus?
 
-    func bind(model: PlayerModel, view: NSView?) {
+    func bind(model: PlayerModel, view: NSView?, cutFocus: CutCommandFocus? = nil) {
         self.model = model
         self.view = view
+        if let cutFocus {
+            self.cutFocus = cutFocus
+        }
     }
 
     func open(_ url: URL) {
@@ -381,16 +389,58 @@ private final class KeyTarget: @unchecked Sendable {
     }
 
     /// True when this window handled the key and the monitor should swallow it.
-    func consume(keyCode: UInt16, characters: String?, repeated: Bool, command: Bool, option: Bool, shift: Bool, windowNumber: Int) -> Bool {
-        if command { return false }
-        guard let action = Self.action(keyCode: keyCode, characters: characters?.lowercased(), repeated: repeated, option: option, shift: shift) else {
-            return false
-        }
+    func consume(
+        keyCode: UInt16,
+        characters: String?,
+        repeated: Bool,
+        command: Bool,
+        option: Bool,
+        shift: Bool,
+        windowNumber: Int
+    ) -> Bool {
+        let lowered = characters?.lowercased()
         return MainActor.assumeIsolated {
-            guard let model = self.model else { return false }
-            guard let window = self.view?.window,
-                  window === NSApp.keyWindow,
-                  window.windowNumber == windowNumber else { return false }
+            let playerWindow = self.view?.window
+            let playerKey = playerWindow != nil
+                && playerWindow === NSApp.keyWindow
+                && playerWindow?.windowNumber == windowNumber
+            if let playerWindow {
+                PlayerCutWindow.window = playerWindow
+            }
+            let focus = CutCommandPerformer.currentFocus(playerWindowIsKey: playerKey)
+            self.cutFocus?.apply(focus)
+            switch CutShortcut.disposition(
+                keyCode: keyCode,
+                characters: lowered,
+                command: command,
+                focus: focus,
+                canCut: self.model?.canCut ?? false,
+                playerWindowIsKey: playerKey,
+                repeated: repeated
+            ) {
+            case .timelineCut:
+                guard let model = self.model else { return false }
+                model.deleteSelection()
+                return true
+            case .textCut:
+                CutCommandPerformer.performTextCut()
+                return true
+            case .ignore:
+                return true
+            case .pass:
+                if command { return false }
+            }
+            guard playerKey, focus != .editableText,
+                  let action = Self.action(
+                    keyCode: keyCode,
+                    characters: lowered,
+                    repeated: repeated,
+                    option: option,
+                    shift: shift
+                  ),
+                  let model = self.model else {
+                return false
+            }
             switch action {
             case .transport(let key):
                 model.handle(key)
@@ -400,14 +450,14 @@ private final class KeyTarget: @unchecked Sendable {
                 model.setInAtPlayhead()
             case .markOut:
                 model.setOutAtPlayhead()
-            case .deleteSelection:
-                model.deleteSelection()
             case .goToMark(let edge):
                 model.goToMark(edge)
             case .cancelSelection:
                 model.cancelSelection()
             case .extendSelection(let direction):
                 model.extendSelection(direction: direction)
+            case .repeatSelection:
+                model.toggleRepeatedSelection()
             }
             return true
         }
@@ -418,19 +468,28 @@ private final class KeyTarget: @unchecked Sendable {
         case fullscreen
         case markIn
         case markOut
-        case deleteSelection
         case goToMark(MarkJumpEdge)
         case cancelSelection
         case extendSelection(SelectionDirection)
+        case repeatSelection
     }
 
-    private static func action(keyCode: UInt16, characters: String?, repeated: Bool, option: Bool, shift: Bool) -> Action? {
+    private static func action(
+        keyCode: UInt16,
+        characters: String?,
+        repeated: Bool,
+        option: Bool,
+        shift: Bool
+    ) -> Action? {
         if option {
             switch keyCode {
             case 123: return repeated ? nil : .goToMark(.markIn)
             case 124: return repeated ? nil : .goToMark(.markOut)
             default: break
             }
+        }
+        if option, characters == "k" {
+            return repeated ? nil : .repeatSelection
         }
         if shift {
             switch keyCode {
@@ -446,7 +505,8 @@ private final class KeyTarget: @unchecked Sendable {
         }
         switch keyCode {
         case 49: return repeated ? nil : .transport(.space)
-        case 51, 117: return .deleteSelection
+        case CutShortcut.deleteKeyCode, CutShortcut.forwardDeleteKeyCode:
+            return nil
         case 7: return repeated ? nil : .cancelSelection
         default: break
         }
@@ -467,12 +527,18 @@ private final class KeyTarget: @unchecked Sendable {
 private final class KeyMonitor {
     private var token: Any?
     private var upToken: Any?
+    private var focusToken: Any?
+    private var focusObserver: NSObjectProtocol?
     private let target = KeyTarget()
     private let closeWatch = CloseWatch()
 
-    func install(model: PlayerModel, view: NSView) {
-        target.bind(model: model, view: view)
+    func install(model: PlayerModel, view: NSView, cutFocus: CutCommandFocus) {
+        target.bind(model: model, view: view, cutFocus: cutFocus)
+        if let window = view.window {
+            PlayerCutWindow.window = window
+        }
         closeWatch.sync(window: view.window, model: model)
+        publishFocus()
         guard token == nil else { return }
         let target = target
         token = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
@@ -491,6 +557,29 @@ private final class KeyMonitor {
             target.releaseStep()
             return event
         }
+        focusToken = NSEvent.addLocalMonitorForEvents(matching: .leftMouseUp) { [weak self] event in
+            MainActor.assumeIsolated {
+                self?.publishFocus()
+            }
+            return event
+        }
+        focusObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didBecomeKeyNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.publishFocus()
+            }
+        }
+    }
+
+    func publishFocus() {
+        let playerKey = target.view?.window != nil && target.view?.window === NSApp.keyWindow
+        if let window = target.view?.window {
+            PlayerCutWindow.window = window
+        }
+        target.cutFocus?.apply(CutCommandPerformer.currentFocus(playerWindowIsKey: playerKey))
     }
 
     func stop() {
@@ -502,6 +591,14 @@ private final class KeyMonitor {
         if let upToken {
             NSEvent.removeMonitor(upToken)
             self.upToken = nil
+        }
+        if let focusToken {
+            NSEvent.removeMonitor(focusToken)
+            self.focusToken = nil
+        }
+        if let focusObserver {
+            NotificationCenter.default.removeObserver(focusObserver)
+            self.focusObserver = nil
         }
     }
 }

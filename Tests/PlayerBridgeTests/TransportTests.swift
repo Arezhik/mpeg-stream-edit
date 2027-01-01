@@ -63,6 +63,23 @@ final class TransportTests: XCTestCase {
         XCTAssertEqual(right.outMark, 10)
     }
 
+    func testRepeatedSelectionRangeRequiresDistinctInAndOutMarks() {
+        XCTAssertNil(SelectionLoopRange.make(inMark: nil, outMark: 5))
+        XCTAssertNil(SelectionLoopRange.make(inMark: 5, outMark: nil))
+        XCTAssertNil(SelectionLoopRange.make(inMark: 5, outMark: 5))
+        XCTAssertNil(SelectionLoopRange.make(inMark: 6, outMark: 5))
+        XCTAssertEqual(
+            SelectionLoopRange.make(inMark: 2, outMark: 8),
+            SelectionLoopRange(start: 2, end: 8)
+        )
+    }
+
+    func testRepeatedSelectionTransportCommands() {
+        let range = SelectionLoopRange(start: 2, end: 8)
+        XCTAssertEqual(TransportCommand.loop(range), .loop(range))
+        XCTAssertEqual(TransportCommand.clearLoop, .clearLoop)
+    }
+
     func testLFromPausePlaysForward1x() {
         var clock = PlaybackClock()
         XCTAssertEqual(clock.handle(.l), .play(rate: 1))

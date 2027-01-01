@@ -102,6 +102,7 @@ public final class PlayerModel {
     private var fillGate = GOPFillGate()
     nonisolated private let gopSession = GOPFillSession()
     private var scrubbing = false
+    private var repeatedSelectionActive = false
     private var scrubTarget: TimeInterval?
     private var scrubArmed = false
     private var scrubGeneration = 0
@@ -259,6 +260,10 @@ public final class PlayerModel {
 
     public func handle(_ key: TransportKey) {
         guard phase == .ready || phase == .loading else { return }
+        if repeatedSelectionActive {
+            repeatedSelectionActive = false
+            engine.perform(.clearLoop)
+        }
         if let name = Self.navigationKeyName(key) {
             NavDiagnostics.shared.markNavigation()
             NavDiagnostics.shared.log(
@@ -316,6 +321,8 @@ public final class PlayerModel {
             time = before
             guard shuttleRate == 0 else { return }
             performHeldStep(frames: frames)
+        case .loop, .clearLoop:
+            break
         }
     }
 
@@ -430,6 +437,26 @@ public final class PlayerModel {
         inMark = marks.inMark
         outMark = marks.outMark
         markNote = nil
+    }
+
+    public func toggleRepeatedSelection() {
+        guard phase == .ready || phase == .loading else { return }
+        if repeatedSelectionActive {
+            repeatedSelectionActive = false
+            engine.perform(.clearLoop)
+            return
+        }
+        guard let range = SelectionLoopRange.make(inMark: inMark, outMark: outMark),
+              let start = timeline.point(at: range.start),
+              let end = timeline.point(at: range.end) else { return }
+        let sourceRange = SelectionLoopRange(
+            start: start.sourceTime,
+            end: end.sourceTime
+        )
+        repeatedSelectionActive = true
+        clock.resume(rate: 1)
+        shuttleRate = 1
+        engine.perform(.loop(sourceRange))
     }
 
     public func previewIn(at timelineTime: TimeInterval) {
