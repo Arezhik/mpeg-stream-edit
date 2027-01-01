@@ -13,6 +13,8 @@ targets:
     platform: macOS
     sources:
       - path: MPEGStreamEditApp.swift
+      - path: Assets.xcassets
+        type: file
     dependencies:
       - package: StreamclipModern
         product: PlayerBridge
@@ -24,8 +26,9 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.arezhik.MPEGStreamEdit
         PRODUCT_NAME: MPEGStreamEdit
-        MARKETING_VERSION: "0.1.1"
-        CURRENT_PROJECT_VERSION: "2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        MARKETING_VERSION: "0.1.2"
+        CURRENT_PROJECT_VERSION: "3"
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: MPEG Stream Edit
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.video

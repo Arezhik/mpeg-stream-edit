@@ -92,6 +92,13 @@ jobs:
           xcodebuild -version
           xcrun --find install_name_tool
 
+      - name: Check app icon
+        run: |
+          set -euo pipefail
+          if [ -f scripts/check-app-icon.py ]; then
+            python3 scripts/check-app-icon.py
+          fi
+
       - name: Install XcodeGen, mpv, and ffmpeg
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
@@ -296,6 +303,9 @@ jobs:
           if [[ ! -d "$extracted" ]]; then
             echo "error: rezipped app is missing" >&2
             exit 1
+          fi
+          if [ -f scripts/check-app-icon.py ]; then
+            python3 scripts/check-app-icon.py --app "$extracted"
           fi
           codesign --verify --deep --strict "$extracted"
           "$extracted/Contents/Resources/bin/ffmpeg" -version
