@@ -12,6 +12,7 @@ Use a short MPEG-2 or TS you already have (the TiVo recording is the usual one).
 | Up goes to the previous GOP, toward the start. Down goes to the next GOP. | |
 | Click the picture seeks. Dragging the timeline follows the cursor. Release seeks once. | |
 | I sets In on the chosen frame. O sets Out on the chosen frame. The playhead does not move. Delete, while Preserve GOPs is off, removes at least that span (In backward, Out forward). No keyframe in that direction leaves that edge. | |
+| Edit ▸ Undo (⌘Z) names the last Mark In, Mark Out, or Cut. It restores that edit and then reads Undo, disabled. A second ⌘Z does nothing. There is no Redo. Dragging a mark disables Undo. Opening another file disables Undo. Play, scrub, and the CC toggle leave Undo available. | |
 | Delete removes that span. Playback skips it and does not pause. Audio is still there. | |
 | Export… Lossless Trim writes a file that is not the source. Cancel stops ffmpeg. | |
 | Batch on a folder writes `name.cut.ext` beside each file and does not overwrite the source. | |
