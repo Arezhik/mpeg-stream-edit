@@ -1,4 +1,5 @@
 import Foundation
+import MediaCore
 
 public enum TransportKey: Equatable, Sendable {
     case j, k, l, space
@@ -6,6 +7,8 @@ public enum TransportKey: Equatable, Sendable {
     case stepBack, stepForward
     case gopBack, gopForward
     case jumpStart, jumpEnd
+    case jumpBackMinute, jumpForwardMinute
+    case pageBack, pageForward
 }
 
 public enum TransportCommand: Equatable, Sendable {
@@ -169,6 +172,18 @@ public struct PlaybackClock: Equatable, Sendable {
             let end = duration > 0 ? duration : 0
             time = end
             return .seek(end)
+        case .jumpBackMinute:
+            let target = TimelineJump.target(current: time, offset: -60, duration: duration)
+            return seek(to: target)
+        case .jumpForwardMinute:
+            let target = TimelineJump.target(current: time, offset: 60, duration: duration)
+            return seek(to: target)
+        case .pageBack:
+            let target = TimelineJump.target(current: time, offset: -10, duration: duration)
+            return seek(to: target)
+        case .pageForward:
+            let target = TimelineJump.target(current: time, offset: 10, duration: duration)
+            return seek(to: target)
         }
     }
 
@@ -207,10 +222,71 @@ public enum ArrowKeys {
         case 124: return .stepForward
         case 125: return .gopForward
         case 126: return .gopBack
-        case 115: return .jumpStart
-        case 119: return .jumpEnd
+        case 115: return .jumpBackMinute
+        case 119: return .jumpForwardMinute
+        case 116: return .pageBack
+        case 121: return .pageForward
         default: return nil
         }
+    }
+}
+
+public enum TimelineJump {
+    public static func target(
+        current: TimeInterval,
+        offset: TimeInterval,
+        duration: TimeInterval
+    ) -> TimeInterval {
+        let upper = max(duration, 0)
+        let next = current + offset
+        return min(max(next, 0), upper)
+    }
+
+    /// Paused playback lands on the keyframe at or before `target`. Playing keeps that time.
+    public static func landing(
+        target: TimeInterval,
+        keyframes: [TimeInterval],
+        playing: Bool
+    ) -> TimeInterval {
+        if playing { return target }
+        return GOPStep.atOrBefore(time: target, keyframes: keyframes) ?? target
+    }
+}
+
+public enum SegmentSelection {
+    public static func marks(row: TimelineSegmentRow) -> SelectionMarks {
+        SelectionMarks(inMark: row.timelineStart, outMark: row.timelineEnd)
+    }
+}
+
+public enum NavigationCommandGate {
+    public static func allowsTimelineJump(focus: CutShortcut.Focus) -> Bool {
+        switch focus {
+        case .editableText:
+            return false
+        case .player, .otherWindow:
+            return true
+        }
+    }
+}
+
+/// Drops a second jump when the menu shortcut echoes the key that just ran.
+public struct NavigationKeyOnce: Equatable, Sendable {
+    private var key: String?
+    private var at: TimeInterval
+
+    public init() {
+        key = nil
+        at = 0
+    }
+
+    public mutating func shouldRun(_ name: String, now: TimeInterval) -> Bool {
+        if key == name, now - at < 0.03 {
+            return false
+        }
+        key = name
+        at = now
+        return true
     }
 }
 
@@ -337,6 +413,21 @@ public enum GOPStep {
             }
         }
         return low < keyframes.count ? keyframes[low] : nil
+    }
+
+    /// Keyframe at or before `time`, including one the playhead is already on.
+    public static func atOrBefore(time: TimeInterval, keyframes: [TimeInterval]) -> TimeInterval? {
+        var low = 0
+        var high = keyframes.count
+        while low < high {
+            let mid = (low + high) / 2
+            if keyframes[mid] <= time {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        return low == 0 ? nil : keyframes[low - 1]
     }
 
     /// Previous keyframe strictly before `time - epsilon`. Nil at the first GOP.

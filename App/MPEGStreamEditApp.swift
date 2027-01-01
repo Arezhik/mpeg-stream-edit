@@ -65,6 +65,48 @@ struct MPEGStreamEditApp: App {
                     .keyboardShortcut(.rightArrow, modifiers: [.option])
                     .disabled(model.outMark == nil)
                     .accessibilityIdentifier("mpegStreamEdit.menu.goToOut")
+                Button("Back 60 Seconds") {
+                    guard NavigationCommandGate.allowsTimelineJump(focus: cutFocus.focus) else { return }
+                    model.jumpTimeline(offset: -60)
+                }
+                    .keyboardShortcut(.home)
+                    .disabled(model.phase != .ready || !NavigationCommandGate.allowsTimelineJump(focus: cutFocus.focus))
+                    .accessibilityIdentifier("mpegStreamEdit.menu.back60")
+                Button("Forward 60 Seconds") {
+                    guard NavigationCommandGate.allowsTimelineJump(focus: cutFocus.focus) else { return }
+                    model.jumpTimeline(offset: 60)
+                }
+                    .keyboardShortcut(.end)
+                    .disabled(model.phase != .ready || !NavigationCommandGate.allowsTimelineJump(focus: cutFocus.focus))
+                    .accessibilityIdentifier("mpegStreamEdit.menu.forward60")
+                Button("Back 10 Seconds") {
+                    guard NavigationCommandGate.allowsTimelineJump(focus: cutFocus.focus) else { return }
+                    model.jumpTimeline(offset: -10)
+                }
+                    .keyboardShortcut(.pageUp)
+                    .disabled(model.phase != .ready || !NavigationCommandGate.allowsTimelineJump(focus: cutFocus.focus))
+                    .accessibilityIdentifier("mpegStreamEdit.menu.back10")
+                Button("Forward 10 Seconds") {
+                    guard NavigationCommandGate.allowsTimelineJump(focus: cutFocus.focus) else { return }
+                    model.jumpTimeline(offset: 10)
+                }
+                    .keyboardShortcut(.pageDown)
+                    .disabled(model.phase != .ready || !NavigationCommandGate.allowsTimelineJump(focus: cutFocus.focus))
+                    .accessibilityIdentifier("mpegStreamEdit.menu.forward10")
+                Button("Go to Time…") {
+                    guard NavigationCommandGate.allowsTimelineJump(focus: cutFocus.focus) else { return }
+                    model.showGoToTimeSheet = true
+                }
+                    .keyboardShortcut("g", modifiers: [.command, .shift])
+                    .disabled(model.phase != .ready || !NavigationCommandGate.allowsTimelineJump(focus: cutFocus.focus))
+                    .accessibilityIdentifier("mpegStreamEdit.menu.goToTime")
+                Button("Go to Keyframe") {
+                    guard NavigationCommandGate.allowsTimelineJump(focus: cutFocus.focus) else { return }
+                    model.goToPreviousKeyframe()
+                }
+                    .keyboardShortcut("g", modifiers: [.command, .option])
+                    .disabled(model.phase != .ready || !NavigationCommandGate.allowsTimelineJump(focus: cutFocus.focus))
+                    .accessibilityIdentifier("mpegStreamEdit.menu.goToKeyframe")
                 Button("Repeat Selection") { model.toggleRepeatedSelection() }
                     .keyboardShortcut("k", modifiers: [.option])
                     .disabled(model.inMark == nil || model.outMark == nil)

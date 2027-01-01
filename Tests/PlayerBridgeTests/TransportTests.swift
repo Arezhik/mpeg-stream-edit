@@ -1,4 +1,5 @@
 import XCTest
+import MediaCore
 @testable import PlayerBridge
 
 final class TransportTests: XCTestCase {
@@ -109,11 +110,11 @@ final class TransportTests: XCTestCase {
         XCTAssertEqual(clock.handle(.slowForward), .play(rate: 0.5))
         XCTAssertEqual(clock.handle(.slowForward), .play(rate: 0.5))
 
-        clock.rate = -4
-        XCTAssertEqual(clock.handle(.slowBackward), .play(rate: -2))
-        XCTAssertEqual(clock.handle(.slowBackward), .play(rate: -1))
-        XCTAssertEqual(clock.handle(.slowBackward), .play(rate: -0.5))
-        XCTAssertEqual(clock.handle(.slowBackward), .play(rate: -0.5))
+        var backward = PlaybackClock(rate: -4)
+        XCTAssertEqual(backward.handle(.slowBackward), .play(rate: -2))
+        XCTAssertEqual(backward.handle(.slowBackward), .play(rate: -1))
+        XCTAssertEqual(backward.handle(.slowBackward), .play(rate: -0.5))
+        XCTAssertEqual(backward.handle(.slowBackward), .play(rate: -0.5))
     }
 
     /// Was `testJFromForwardRestartsAtReverse1x`: J at 4x used to flip to -1x.
@@ -219,5 +220,81 @@ final class TransportTests: XCTestCase {
         XCTAssertEqual(TimecodeFormat.string(seconds: 3661.5, fps: 30), "01:01:01:15")
         XCTAssertEqual(ShuttleBadge.string(rate: 0), "Paused")
         XCTAssertEqual(ShuttleBadge.string(rate: -4), "\u{2212}4\u{00d7}")
+    }
+
+    func testTimelineJumpClampsAndUsesTimelineDuration() {
+        XCTAssertEqual(TimelineJump.target(current: 30, offset: -60, duration: 100), 0)
+        XCTAssertEqual(TimelineJump.target(current: 30, offset: 60, duration: 100), 90)
+        XCTAssertEqual(TimelineJump.target(current: 30, offset: 10, duration: 35), 35)
+        XCTAssertEqual(TimelineJump.target(current: 30, offset: -10, duration: 35), 20)
+    }
+
+    func testTimelineJumpUsesTheDurationLeftAfterACut() {
+        var timeline = ProjectTimeline.whole(url: URL(fileURLWithPath: "/tmp/clip.mpg"), duration: 100)
+        timeline.remove(from: 40, to: 80)
+        XCTAssertEqual(timeline.duration, 60)
+        XCTAssertEqual(TimelineJump.target(current: 50, offset: 60, duration: timeline.duration), 60)
+        XCTAssertEqual(TimelineJump.target(current: 10, offset: -60, duration: timeline.duration), 0)
+    }
+
+    func testPausedJumpLandsOnTheKeyframeAtOrBeforeTheTarget() {
+        let keys: [TimeInterval] = [0, 10, 20, 30]
+        XCTAssertEqual(TimelineJump.landing(target: 25, keyframes: keys, playing: false), 20)
+        XCTAssertEqual(TimelineJump.landing(target: 20, keyframes: keys, playing: false), 20)
+        XCTAssertEqual(TimelineJump.landing(target: 5, keyframes: keys, playing: false), 0)
+        XCTAssertEqual(TimelineJump.landing(target: -1, keyframes: keys, playing: false), -1)
+        XCTAssertEqual(TimelineJump.landing(target: 25, keyframes: keys, playing: true), 25)
+    }
+
+    func testSegmentSelectionMakesExactTimelineMarks() {
+        let row = TimelineSegmentRow(
+            segmentID: UUID(),
+            sourceName: "clip.mpg",
+            timelineStart: 3,
+            timelineEnd: 7,
+            sourceIn: 11,
+            sourceOut: 15
+        )
+        let marks = SegmentSelection.marks(row: row)
+        XCTAssertEqual(marks.inMark, 3)
+        XCTAssertEqual(marks.outMark, 7)
+    }
+
+    func testSegmentSelectionMakesCanCutTrue() {
+        let row = TimelineSegmentRow(
+            segmentID: UUID(),
+            sourceName: "clip.mpg",
+            timelineStart: 3,
+            timelineEnd: 7,
+            sourceIn: 11,
+            sourceOut: 15
+        )
+        let marks = SegmentSelection.marks(row: row)
+        XCTAssertTrue(EditControlsState.canCut(
+            isReady: true,
+            duration: 20,
+            inMark: marks.inMark,
+            outMark: marks.outMark
+        ))
+        XCTAssertFalse(EditControlsState.canCut(
+            isReady: true,
+            duration: 20,
+            inMark: nil,
+            outMark: nil
+        ))
+    }
+
+    func testJumpMenusDoNothingWhileEditableTextIsFocused() {
+        XCTAssertFalse(NavigationCommandGate.allowsTimelineJump(focus: .editableText))
+        XCTAssertTrue(NavigationCommandGate.allowsTimelineJump(focus: .player))
+        XCTAssertTrue(NavigationCommandGate.allowsTimelineJump(focus: .otherWindow))
+    }
+
+    func testNavigationJumpRunsOnceWhenTheMenuEchoesTheKey() {
+        var once = NavigationKeyOnce()
+        XCTAssertTrue(once.shouldRun("home", now: 10))
+        XCTAssertFalse(once.shouldRun("home", now: 10.01))
+        XCTAssertTrue(once.shouldRun("end", now: 10.01))
+        XCTAssertTrue(once.shouldRun("home", now: 10.04))
     }
 }

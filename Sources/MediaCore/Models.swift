@@ -244,6 +244,59 @@ public struct TimelineSegmentRow: Equatable, Identifiable, Sendable {
     }
 }
 
+public enum TimecodeParser {
+    public static func seconds(_ text: String, fps: Double) -> TimeInterval? {
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { return nil }
+
+        if value.contains(":") {
+            let parts = value.split(separator: ":", omittingEmptySubsequences: false)
+            if parts.count == 4 {
+                guard parts.count == 4,
+                      let hours = Int(parts[0]), hours >= 0,
+                      let minutes = Int(parts[1]), (0...59).contains(minutes),
+                      let seconds = Int(parts[2]), (0...59).contains(seconds),
+                      let frames = Int(parts[3]), frames >= 0 else {
+                    return nil
+                }
+                let frameRate = fps > 1 ? fps : 30
+                let frameCount = max(1, Int(frameRate.rounded()))
+                guard frames < frameCount else { return nil }
+                let result = TimeInterval(hours) * 3600
+                    + TimeInterval(minutes * 60 + seconds)
+                    + TimeInterval(frames) / frameRate
+                return result.isFinite ? result : nil
+            }
+
+            if parts.count == 3 {
+                guard let hours = Int(parts[0]), hours >= 0,
+                      let minutes = Int(parts[1]), (0...59).contains(minutes),
+                      let decimal = Double(parts[2]) else {
+                    return nil
+                }
+                let seconds = decimal
+                guard seconds >= 0, seconds < 60 else { return nil }
+                let result = TimeInterval(hours) * 3600
+                    + TimeInterval(minutes * 60)
+                    + seconds
+                return result.isFinite ? result : nil
+            }
+
+            if parts.count == 2 {
+                // Minutes may omit a leading zero ("5:12"). Seconds stay two digits so "1:2" is rejected.
+                guard !parts[0].isEmpty, parts[1].count == 2,
+                      let minutes = Int(parts[0]), minutes >= 0,
+                      let seconds = Int(parts[1]), (0...59).contains(seconds) else {
+                    return nil
+                }
+                return TimeInterval(minutes * 60 + seconds)
+            }
+        }
+
+        return nil
+    }
+}
+
 /// Kept spans in play order. Timeline time is the concatenation of those spans.
 /// Segment in/out points stay in source time, so a second file that starts at
 /// timeline 00:10:00 still has its own source times.

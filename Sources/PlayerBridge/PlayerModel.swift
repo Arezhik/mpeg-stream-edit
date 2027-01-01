@@ -25,6 +25,7 @@ public final class PlayerModel {
     public private(set) var inMark: TimeInterval?
     public private(set) var outMark: TimeInterval?
     public private(set) var markNote: String?
+    public var showGoToTimeSheet = false
     /// Incremented by Export…. The screen presents the sheet. This does not start ffmpeg.
     public private(set) var exportRequest = 0
     public var volume: Double = 1 {
@@ -119,6 +120,7 @@ public final class PlayerModel {
     nonisolated private let gopSession = GOPFillSession()
     private var scrubbing = false
     private var repeatedSelectionActive = false
+    private var navigationOnce = NavigationKeyOnce()
     private var scrubTarget: TimeInterval?
     private var scrubArmed = false
     private var scrubGeneration = 0
@@ -308,6 +310,18 @@ public final class PlayerModel {
         case .gopBack:
             stepGOP(forward: false)
             return
+        case .jumpBackMinute:
+            jumpTimeline(offset: -60)
+            return
+        case .jumpForwardMinute:
+            jumpTimeline(offset: 60)
+            return
+        case .pageBack:
+            jumpTimeline(offset: -10)
+            return
+        case .pageForward:
+            jumpTimeline(offset: 10)
+            return
         default:
             break
         }
@@ -446,6 +460,35 @@ public final class PlayerModel {
     public func goToMark(_ edge: MarkJumpEdge) {
         guard let target = MarkJumpTarget.time(edge: edge, inMark: inMark, outMark: outMark) else { return }
         seek(timeline: target, pausing: true)
+    }
+
+    public func jumpTimeline(offset: TimeInterval) {
+        guard phase == .ready || phase == .loading, duration > 0 else { return }
+        guard navigationOnce.shouldRun(Self.navigationJumpName(offset), now: ProcessInfo.processInfo.systemUptime) else { return }
+        let wasPlaying = shuttleRate != 0
+        let raw = TimelineJump.target(current: time, offset: offset, duration: duration)
+        let target = TimelineJump.landing(target: raw, keyframes: keyframeTimes, playing: wasPlaying)
+        seek(timeline: target, pausing: !wasPlaying)
+    }
+
+    public func jumpToTime(_ timelineTime: TimeInterval) {
+        guard phase == .ready || phase == .loading else { return }
+        let target = TimelineJump.target(current: 0, offset: timelineTime, duration: duration)
+        seek(timeline: target, pausing: shuttleRate == 0)
+    }
+
+    public func goToPreviousKeyframe() {
+        guard phase == .ready || phase == .loading else { return }
+        guard let target = GOPStep.atOrBefore(time: time, keyframes: keyframeTimes) else { return }
+        if abs(target - time) <= 0.000_5 { return }
+        seek(timeline: target, pausing: true)
+    }
+
+    public func selectSegment(_ row: TimelineSegmentRow) {
+        let marks = SegmentSelection.marks(row: row)
+        inMark = marks.inMark
+        outMark = marks.outMark
+        markNote = nil
     }
 
     public func cancelSelection() {
@@ -1180,6 +1223,13 @@ public final class PlayerModel {
         let after = times.filter { $0 > around + 0.000_5 }.prefix(3)
         let slice = (Array(before) + on + Array(after)).map { String(format: "%.6f", $0) }
         return "[\(slice.joined(separator: ","))]"
+    }
+
+    private static func navigationJumpName(_ offset: TimeInterval) -> String {
+        if offset <= -60 { return "home" }
+        if offset >= 60 { return "end" }
+        if offset < 0 { return "pageUp" }
+        return "pageDown"
     }
 
     private static func navigationKeyName(_ key: TransportKey) -> String? {
