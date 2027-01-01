@@ -9,14 +9,15 @@ public struct EditControlsState: Equatable, Sendable {
         isReady: Bool,
         duration: TimeInterval,
         inMark: TimeInterval?,
-        outMark: TimeInterval?
+        outMark: TimeInterval?,
+        cutRangeAvailable: Bool = true
     ) -> Bool {
         guard canMark(isReady: isReady, duration: duration),
               let inMark,
               let outMark else {
             return false
         }
-        return inMark < outMark
+        return inMark < outMark && cutRangeAvailable
     }
 
     public static func markInHelp(canMark: Bool) -> String {
@@ -27,9 +28,12 @@ public struct EditControlsState: Equatable, Sendable {
         canMark ? "Mark Out (O)" : "No file open"
     }
 
-    public static func cutHelp(canMark: Bool, canCut: Bool) -> String {
+    public static func cutHelp(canMark: Bool, canCut: Bool, preserveGOPsBlocksCut: Bool = false) -> String {
         if canCut {
             return "Cut (⌘X)"
+        }
+        if preserveGOPsBlocksCut {
+            return "Selection is inside one GOP; turn off Preserve GOPs to cut it."
         }
         if !canMark {
             return "No file open"

@@ -228,6 +228,7 @@ final class TimelineFollowTests: XCTestCase {
         let timeline = ProjectTimeline.whole(url: file, duration: 10)
         let clip = asset(keys: [0, 1, 2.5, 4])
 
+        // 1.2…3 sits inside the GOP 1…2.5. Inward snap has no keyframe strictly inside.
         let preserved = timeline.cutBounds(
             inMark: 1.2,
             outMark: 3,
@@ -236,8 +237,85 @@ final class TimelineFollowTests: XCTestCase {
             preserveGOPs: true
         )
 
-        XCTAssertEqual(preserved?.start, 1.2)
-        XCTAssertEqual(preserved?.end, 3)
+        XCTAssertNil(preserved)
+    }
+
+    /// Guide table. Keyframes at 0, 2.4, 4.8, 7.2. Selection 3.0…6.0.
+    /// Cut off expands outward. Cut on shrinks inward and is empty (only 4.8 is inside).
+    /// Trim is the mirror: off shrinks inward, on expands outward.
+    func testPreserveGOPsBoundsFollowTheGuide() {
+        let timeline = ProjectTimeline.whole(url: file, duration: 10)
+        let clip = asset(keys: [0, 2.4, 4.8, 7.2])
+        let fps = 25.0
+
+        let cutOff = timeline.editBounds(
+            inMark: 3.0, outMark: 6.0, asset: clip, fps: fps, preserveGOPs: false, operation: .cut
+        )
+        XCTAssertEqual(cutOff?.start ?? -1, 2.4, accuracy: 0.0001)
+        XCTAssertEqual(cutOff?.end ?? -1, 7.2, accuracy: 0.0001)
+
+        let cutOn = timeline.editBounds(
+            inMark: 3.0, outMark: 6.0, asset: clip, fps: fps, preserveGOPs: true, operation: .cut
+        )
+        XCTAssertNil(cutOn)
+
+        let trimOff = timeline.editBounds(
+            inMark: 3.0, outMark: 6.0, asset: clip, fps: fps, preserveGOPs: false, operation: .trim
+        )
+        XCTAssertNil(trimOff)
+
+        let trimOn = timeline.editBounds(
+            inMark: 3.0, outMark: 6.0, asset: clip, fps: fps, preserveGOPs: true, operation: .trim
+        )
+        XCTAssertEqual(trimOn?.start ?? -1, 2.4, accuracy: 0.0001)
+        XCTAssertEqual(trimOn?.end ?? -1, 7.2, accuracy: 0.0001)
+    }
+
+    func testKeyframeAlignedSelectionIsIdenticalInBothModes() {
+        let timeline = ProjectTimeline.whole(url: file, duration: 10)
+        let clip = asset(keys: [0, 2.4, 4.8, 7.2])
+        let fps = 25.0
+
+        for operation in [BoundsOperation.cut, BoundsOperation.trim] {
+            let off = timeline.editBounds(
+                inMark: 2.4, outMark: 7.2, asset: clip, fps: fps, preserveGOPs: false, operation: operation
+            )
+            let on = timeline.editBounds(
+                inMark: 2.4, outMark: 7.2, asset: clip, fps: fps, preserveGOPs: true, operation: operation
+            )
+            XCTAssertEqual(off?.start ?? -1, 2.4, accuracy: 0.0001)
+            XCTAssertEqual(off?.end ?? -1, 7.2, accuracy: 0.0001)
+            XCTAssertEqual(on?.start, off?.start)
+            XCTAssertEqual(on?.end, off?.end)
+        }
+    }
+
+    func testBreakPTSMapsThroughStartOffsetAndCuts() {
+        let timeline = ProjectTimeline.whole(url: file, duration: 10)
+        let source = TimecodeBreakClock.rebasedSourceTime(absolutePTS: 3.0, rebaseOffset: 1.5)
+        XCTAssertEqual(source, 1.5, accuracy: 0.0001)
+        XCTAssertEqual(timeline.timelineTimeForBreak(sourceURL: file, rebasedSourceTime: source), 1.5, accuracy: 0.0001)
+
+        var cut = timeline
+        cut.remove(from: 2, to: 4)
+        XCTAssertEqual(cut.timelineTimeForBreak(sourceURL: file, rebasedSourceTime: 5), 3, accuracy: 0.0001)
+        XCTAssertEqual(cut.timelineTimeForBreak(sourceURL: file, rebasedSourceTime: 3), 2, accuracy: 0.0001)
+    }
+
+    func testInwardBoundsUseKeyframesInsideTheSelection() {
+        let timeline = ProjectTimeline.whole(url: file, duration: 10)
+        let clip = asset(keys: [0, 2.4, 4.8, 7.2])
+        let inward = timeline.editBounds(
+            inMark: 1.0, outMark: 8.0, asset: clip, fps: 25, preserveGOPs: true, operation: .cut
+        )
+        XCTAssertEqual(inward?.start ?? -1, 2.4, accuracy: 0.0001)
+        XCTAssertEqual(inward?.end ?? -1, 7.2, accuracy: 0.0001)
+
+        let outward = timeline.editBounds(
+            inMark: 1.0, outMark: 8.0, asset: clip, fps: 25, preserveGOPs: false, operation: .cut
+        )
+        XCTAssertEqual(outward?.start ?? -1, 0, accuracy: 0.0001)
+        XCTAssertEqual(outward?.end ?? -1, 8.0, accuracy: 0.0001)
     }
 
     func testCutBoundsAfterAnEarlierCutLeavesStoredMarksAlone() {

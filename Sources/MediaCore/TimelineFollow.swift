@@ -29,7 +29,7 @@ public struct MarkPair: Equatable, Sendable {
     }
 }
 
-/// Timeline range a cut removes while Preserve GOPs is off.
+/// Timeline range a cut removes, or a trim keeps, after GOP edges are applied.
 public struct CutRange: Equatable, Sendable {
     public var start: TimeInterval
     public var end: TimeInterval
@@ -37,6 +37,21 @@ public struct CutRange: Equatable, Sendable {
     public init(start: TimeInterval, end: TimeInterval) {
         self.start = start
         self.end = end
+    }
+}
+
+/// Cut and Lossless Trim share one GOP snap. Trim is the mirror of Cut.
+public enum BoundsOperation: Equatable, Sendable {
+    case cut
+    case trim
+}
+
+/// Absolute ffprobe PTS onto the rebased source clock the timeline already uses.
+public enum TimecodeBreakClock {
+    public static func rebasedSourceTime(absolutePTS: TimeInterval, rebaseOffset: TimeInterval) -> TimeInterval {
+        let value = absolutePTS - rebaseOffset
+        if value > -0.05 && value < 0 { return 0 }
+        return value
     }
 }
 
@@ -153,10 +168,10 @@ extension ProjectTimeline {
         }
     }
 
-    /// Cut while Preserve GOPs is off. Removes at least the selection.
-    /// In moves backward to a keyframe and Out moves forward, through `snapMark`.
+    /// Cut while Preserve GOPs is off expands outward. Preserve GOPs on shrinks inward.
     /// A mark already on a keyframe stays. No keyframe in that direction leaves that edge.
-    /// The stored marks passed in are not changed. Nil when In is not before Out.
+    /// The stored marks passed in are not changed. Nil when In is not before Out,
+    /// or when the inward range is empty.
     public func cutBounds(
         inMark: TimeInterval,
         outMark: TimeInterval,
@@ -164,17 +179,99 @@ extension ProjectTimeline {
         fps: Double,
         preserveGOPs: Bool = false
     ) -> CutRange? {
-        guard inMark < outMark else { return nil }
-        if preserveGOPs {
-            return endCutRange(from: inMark, to: outMark)
-        }
-        let start = snapMark(at: inMark, direction: .backward, asset: asset, fps: fps).timelineTime
-        let end = snapMark(at: outMark, direction: .forward, asset: asset, fps: fps).timelineTime
-        guard end - start > editSliver else { return nil }
-        return CutRange(start: start, end: end)
+        editBounds(
+            inMark: inMark,
+            outMark: outMark,
+            asset: asset,
+            fps: fps,
+            preserveGOPs: preserveGOPs,
+            operation: .cut
+        )
     }
 
-    private func endCutRange(from start: TimeInterval, to end: TimeInterval) -> CutRange? {
+    /// Shared GOP bounds for Cut and Lossless Trim.
+    /// Cut off and Trim on expand outward (In backward, Out forward).
+    /// Cut on and Trim off shrink inward (first keyframe at or after In, last keyframe at or before Out).
+    /// Nil when In is not before Out, or when the inward range does not contain a positive span.
+    /// Marks are timeline time. Keyframes are the asset's rebased source times, mapped through kept spans.
+    public func editBounds(
+        inMark: TimeInterval,
+        outMark: TimeInterval,
+        asset: MediaAsset,
+        fps: Double,
+        preserveGOPs: Bool,
+        operation: BoundsOperation
+    ) -> CutRange? {
+        guard outMark - inMark > editSliver else { return nil }
+        let expand = (operation == .cut && !preserveGOPs) || (operation == .trim && preserveGOPs)
+        if expand {
+            let start = snapMark(at: inMark, direction: .backward, asset: asset, fps: fps).timelineTime
+            let end = snapMark(at: outMark, direction: .forward, asset: asset, fps: fps).timelineTime
+            guard end - start > editSliver else { return nil }
+            return CutRange(start: start, end: end)
+        }
+        return inwardBounds(inMark: inMark, outMark: outMark, asset: asset)
+    }
+
+    /// Lossless Trim edges for the kept spans. Playback stays on `self`.
+    /// A segment whose inward trim is empty is dropped. Edges that are already keyframes stay.
+    public func applyingTrimBounds(asset: MediaAsset, fps: Double, preserveGOPs: Bool) -> ProjectTimeline {
+        let span = max(asset.duration ?? 0, segments.map(\.outPoint).max() ?? 0)
+        let clock = ProjectTimeline.whole(url: asset.url, duration: max(span, editSliver * 2))
+        var copy = self
+        copy.segments = segments.compactMap { segment in
+            guard segment.sourceURL.path == asset.url.path else { return segment }
+            guard let bounds = clock.editBounds(
+                inMark: segment.inPoint,
+                outMark: segment.outPoint,
+                asset: asset,
+                fps: fps,
+                preserveGOPs: preserveGOPs,
+                operation: .trim
+            ) else {
+                return nil
+            }
+            return EditSegment(
+                id: segment.id,
+                sourceURL: segment.sourceURL,
+                inPoint: bounds.start,
+                outPoint: bounds.end
+            )
+        }
+        return copy
+    }
+
+    /// Rebased source time of a timecode break onto timeline time.
+    /// A break inside a removed span lands on the cut that closed that span.
+    public func timelineTimeForBreak(sourceURL: URL, rebasedSourceTime: TimeInterval) -> TimeInterval {
+        if let exact = timelineTime(sourceURL: sourceURL, sourceTime: rebasedSourceTime) {
+            return exact
+        }
+        var cursor = 0.0
+        var fallback = 0.0
+        var sawPiece = false
+        for segment in segments {
+            let segStart = cursor
+            let segEnd = cursor + segment.duration
+            cursor = segEnd
+            guard segment.sourceURL.path == sourceURL.path else { continue }
+            if rebasedSourceTime < segment.inPoint {
+                return sawPiece ? fallback : segStart
+            }
+            sawPiece = true
+            fallback = segEnd
+        }
+        if sawPiece { return fallback }
+        if duration <= 0 { return 0 }
+        return min(max(rebasedSourceTime, 0), duration)
+    }
+
+    private func inwardBounds(inMark: TimeInterval, outMark: TimeInterval, asset: MediaAsset) -> CutRange? {
+        let keys = keyframeTimes(sourceURL: asset.url, keyframes: asset.keyframes)
+        guard let start = keys.first(where: { $0 >= inMark - editSliver }),
+              let end = keys.last(where: { $0 <= outMark + editSliver }) else {
+            return nil
+        }
         guard end - start > editSliver else { return nil }
         return CutRange(start: start, end: end)
     }

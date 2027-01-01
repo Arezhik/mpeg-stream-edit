@@ -172,6 +172,68 @@ final class MediaCoreTests: XCTestCase {
         XCTAssertEqual(timeline.point(at: 20)?.sourceTime, 10)
     }
 
+    func testLosslessTrimUsesThePreserveGOPTable() throws {
+        let url = URL(fileURLWithPath: "/in.mpg")
+        let clip = MediaAsset(
+            url: url,
+            formatName: "mpeg",
+            duration: 10,
+            bitrate: nil,
+            streams: [],
+            keyframes: [0, 2.4, 4.8, 7.2]
+        )
+        let selection = ProjectTimeline(segments: [segment("/in.mpg", 3, 6)])
+        let on = try CommandBuilder.plan(
+            timeline: selection,
+            preset: .losslessTrim,
+            outputPath: "/out.mpg",
+            preserveGOPs: true,
+            trimAsset: clip,
+            fps: 25
+        )
+        XCTAssertTrue(containsSequence(on.steps[0].arguments, ["-ss", "2.400000", "-i", "/in.mpg", "-t", "4.800000"]))
+        XCTAssertTrue(containsSequence(on.steps[0].arguments, ["-f", "vob", "/out.mpg"]))
+
+        XCTAssertThrowsError(
+            try CommandBuilder.plan(
+                timeline: selection,
+                preset: .losslessTrim,
+                outputPath: "/out.mpg",
+                preserveGOPs: false,
+                trimAsset: clip,
+                fps: 25
+            )
+        ) { error in
+            XCTAssertEqual(error as? ExportError, .emptyTimeline)
+        }
+
+        let aligned = ProjectTimeline(segments: [segment("/in.mpg", 2.4, 7.2)])
+        let offAligned = try CommandBuilder.plan(
+            timeline: aligned,
+            preset: .losslessTrim,
+            outputPath: "/out.mpg",
+            preserveGOPs: false,
+            trimAsset: clip,
+            fps: 25
+        )
+        let onAligned = try CommandBuilder.plan(
+            timeline: aligned,
+            preset: .losslessTrim,
+            outputPath: "/out.mpg",
+            preserveGOPs: true,
+            trimAsset: clip,
+            fps: 25
+        )
+        XCTAssertEqual(offAligned.steps[0].arguments, onAligned.steps[0].arguments)
+        XCTAssertTrue(containsSequence(offAligned.steps[0].arguments, ["-ss", "2.400000", "-t", "4.800000"]))
+
+        let whole = ProjectTimeline.whole(url: url, duration: 10)
+        let trimmed = whole.applyingTrimBounds(asset: clip, fps: 25, preserveGOPs: false)
+        XCTAssertEqual(trimmed.duration, 7.2, accuracy: 0.0001)
+        let kept = whole.applyingTrimBounds(asset: clip, fps: 25, preserveGOPs: true)
+        XCTAssertEqual(kept.duration, 10, accuracy: 0.0001)
+    }
+
     func testLosslessTrimCopiesVideoAndAudioForTheWholeKeep() throws {
         let timeline = ProjectTimeline(segments: [segment("/in.mpg", 1.5, 5)])
         let plan = try CommandBuilder.plan(timeline: timeline, preset: .losslessTrim, outputPath: "/out.mpg")

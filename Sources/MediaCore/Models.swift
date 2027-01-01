@@ -190,18 +190,40 @@ public struct EditSegment: Identifiable, Equatable, Sendable {
     }
 }
 
+public enum TimecodeStream: String, Equatable, Sendable {
+    case video
+    case audio
+
+    public var label: String {
+        switch self {
+        case .video: "Video"
+        case .audio: "Audio"
+        }
+    }
+}
+
 public struct TimecodeBreak: Equatable, Sendable, Identifiable {
     public var id: String {
-        "\(previousPTS)-\(nextPTS)"
+        "\(stream.rawValue)-\(previousPTS)-\(nextPTS)"
     }
+    public let stream: TimecodeStream
     public let previousPTS: TimeInterval
     public let nextPTS: TimeInterval
     public let delta: TimeInterval
+    /// Byte offset of the packet at `nextPTS`, when the scan included `pos`.
+    public let nextPacketPosition: Int64?
 
-    public init(previousPTS: TimeInterval, nextPTS: TimeInterval) {
+    public init(
+        previousPTS: TimeInterval,
+        nextPTS: TimeInterval,
+        stream: TimecodeStream = .video,
+        nextPacketPosition: Int64? = nil
+    ) {
+        self.stream = stream
         self.previousPTS = previousPTS
         self.nextPTS = nextPTS
         self.delta = nextPTS - previousPTS
+        self.nextPacketPosition = nextPacketPosition
     }
 }
 

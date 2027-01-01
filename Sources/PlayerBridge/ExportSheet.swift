@@ -98,12 +98,16 @@ final class ExportRun {
         var preparedTimeline = snapshot.timeline
         preparedTimeline.fixTimecodeBreaks = fixTimecodeBreaks
         preparedTimeline.preserveFramesOnTimecodeBreaks = preserveFramesOnTimecodeBreaks
+        let exportDuration = Self.exportDuration(snapshot: snapshot, choice: choice)
         switch ExportPrep.prepare(
             timeline: preparedTimeline,
             preset: choice.preset(deinterlace: deinterlace),
             outputPath: url.path,
             streams: snapshot.streams,
-            scratchDirectory: scratch
+            scratchDirectory: scratch,
+            preserveGOPs: snapshot.preserveGOPs,
+            trimAsset: choice == .trim ? snapshot.trimAsset : nil,
+            fps: snapshot.fps
         ) {
         case .blocked(let error):
             ExportPrep.removeScratch(scratch)
@@ -112,12 +116,12 @@ final class ExportRun {
         case .ready(let plan):
             if let warning = plan.warning {
                 pending = plan
-                pendingDuration = snapshot.timeline.duration
+                pendingDuration = exportDuration
                 self.scratch = scratch
                 message = warning
                 phase = .warning
             } else {
-                start(plan: plan, duration: snapshot.timeline.duration, scratch: scratch)
+                start(plan: plan, duration: exportDuration, scratch: scratch)
             }
         }
     }
@@ -206,6 +210,16 @@ final class ExportRun {
         }
         phase = .failed
         message = error.map { ExportPrep.runnerMessage($0) } ?? "Export failed."
+    }
+
+    /// Lossless Trim duration after the Preserve GOPs trim column. Other presets keep the edit timeline.
+    static func exportDuration(snapshot: EditSnapshot, choice: ExportChoice) -> TimeInterval {
+        guard choice == .trim, let asset = snapshot.trimAsset else { return snapshot.timeline.duration }
+        return snapshot.timeline.applyingTrimBounds(
+            asset: asset,
+            fps: snapshot.fps,
+            preserveGOPs: snapshot.preserveGOPs
+        ).duration
     }
 
     private func makePanel(_ timeline: ProjectTimeline) -> NSSavePanel {
@@ -298,7 +312,8 @@ struct ExportSheet: View {
     }
 
     private var summary: String {
-        let keep = TimecodeFormat.string(seconds: model.duration, fps: model.fps)
+        let seconds = model.editSnapshot().map { ExportRun.exportDuration(snapshot: $0, choice: run.choice) } ?? model.duration
+        let keep = TimecodeFormat.string(seconds: seconds, fps: model.fps)
         switch run.choice {
         case .trim, .join:
             return "Keep \(keep). Stream copy, audio included."
