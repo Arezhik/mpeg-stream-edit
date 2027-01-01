@@ -1,1 +1,37 @@
-PLACEHOLDER
+{
+  "version": 1,
+  "hooks": {
+    "preToolUse": [
+      {
+        "type": "command",
+        "command": "python3 scripts/tdd_guard.py hook",
+        "env": {
+          "TDD_GUARD_FORMAT": "copilot"
+        },
+        "timeoutSec": 10,
+        "matcher": "Edit|Write|MultiEdit|search_replace|Bash|run_terminal_command"
+      }
+    ],
+    "postToolUse": [
+      {
+        "type": "command",
+        "command": "python3 scripts/tdd_guard.py hook",
+        "env": {
+          "TDD_GUARD_FORMAT": "copilot"
+        },
+        "timeoutSec": 30,
+        "matcher": "Bash|run_terminal_command"
+      }
+    ],
+    "agentStop": [
+      {
+        "type": "command",
+        "command": "python3 scripts/tdd_guard.py hook",
+        "env": {
+          "TDD_GUARD_FORMAT": "copilot"
+        },
+        "timeoutSec": 15
+      }
+    ]
+  }
+}
