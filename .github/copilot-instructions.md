@@ -18,7 +18,7 @@ Apple Silicon macOS app that replaces MPEG Streamclip for one job: open MPEG-2, 
 
 ## Do
 
-- Write the XCTest first for any behavior change in `MediaCore`, `ProcessRunner`, or `PlayerBridge`. Run `scripts/tdd-xctest.sh` and confirm it fails before editing `Sources`. Grok's `.grok/hooks/tdd.json` denies that edit otherwise.
+- Write the XCTest first for any behavior change in `MediaCore`, `ProcessRunner`, or `PlayerBridge`. Run `scripts/tdd-xctest.sh` and confirm it fails before editing `Sources`. Grok's `.grok/hooks/tdd.json` denies that edit otherwise. Copilot's `.github/hooks/tdd.json` does the same.
 - Run `swift test -Xswiftc -strict-concurrency=complete -Xswiftc -warnings-as-errors` when `swift` is on PATH.
 - Run `scripts/check-tdd-tests.sh` before opening a PR.
 - Keep types that cross actors `Sendable`.
@@ -32,3 +32,7 @@ Apple Silicon macOS app that replaces MPEG Streamclip for one job: open MPEG-2, 
 - `Sources/CMPV` — libmpv C shim.
 - `App/` — SwiftUI shell only.
 - `Tests/` — `MediaCoreTests`, `ProcessRunnerTests`, `PlayerBridgeTests`.
+
+## Hooks
+
+Copilot uses `.github/hooks/tdd.json` (same gate as Grok's `.grok/hooks/tdd.json`). It calls `scripts/tdd_guard.py` with `TDD_GUARD_FORMAT=copilot`. Trust the repository folder so the hooks run.

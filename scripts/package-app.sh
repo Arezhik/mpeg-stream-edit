@@ -8,14 +8,22 @@
 #   scripts/package-app.sh [--configuration Debug|Release]
 #                          [--sign-identity <id>]
 #                          [--min-macos 14.0]
+#                          [--ls-minimum-system-version <ver>]
+#                          [--xcode-setting KEY=VALUE]
 #                          [--deps-prefix <dir>]
 set -euo pipefail
 
 usage() {
   cat >&2 <<'EOF'
-Usage: scripts/package-app.sh [--configuration Debug|Release] [--sign-identity <id>] [--min-macos 14.0] [--deps-prefix <dir>]
+Usage: scripts/package-app.sh [--configuration Debug|Release] [--sign-identity <id>] [--min-macos 14.0] [--ls-minimum-system-version <ver>] [--xcode-setting KEY=VALUE] [--deps-prefix <dir>]
 
 --min-macos     Highest macOS this zip may require. Default 14.0.
+--ls-minimum-system-version
+                Write this value to Info.plist LSMinimumSystemVersion before
+                the bundle is signed. Default: leave the built plist unchanged.
+--xcode-setting KEY=VALUE
+                Extra xcodebuild setting. Repeat for more than one.
+                Default: none, so a local build keeps the project settings.
 --deps-prefix   Directory with lib/libmpv.2.dylib and bin/ffmpeg, bin/ffprobe.
                 Required when the machine's Homebrew binaries need a newer OS
                 than --min-macos. Do not point this at /opt/homebrew on macOS 26.
@@ -26,6 +34,8 @@ EOF
 CONFIG="Release"
 SIGN_IDENTITY="-"
 MIN_MACOS="14.0"
+LS_MINIMUM_SYSTEM_VERSION=""
+XCODE_SETTINGS=()
 DEPS_PREFIX=""
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
@@ -44,6 +54,27 @@ while [[ $# -gt 0 ]]; do
     --min-macos)
       [[ $# -ge 2 ]] || usage
       MIN_MACOS="$2"
+      shift 2
+      ;;
+    --ls-minimum-system-version)
+      [[ $# -ge 2 ]] || usage
+      # Positive match: bash 3.2 on macOS rejects "! =~" in [[ ]].
+      if [[ "$2" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+        LS_MINIMUM_SYSTEM_VERSION="$2"
+      else
+        echo "error: --ls-minimum-system-version must look like 15.0" >&2
+        exit 2
+      fi
+      shift 2
+      ;;
+    --xcode-setting)
+      [[ $# -ge 2 ]] || usage
+      if [[ "$2" =~ ^[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9._-]*$ ]]; then
+        XCODE_SETTINGS+=("$2")
+      else
+        echo "error: --xcode-setting must look like ARCHS=arm64" >&2
+        exit 2
+      fi
       shift 2
       ;;
     --deps-prefix)
@@ -76,23 +107,31 @@ cd "$ROOT/App"
 xcodegen generate
 
 DERIVED="$ROOT/build/DerivedData"
-xcodebuild \
-  -project "$ROOT/App/MPEGStreamEdit.xcodeproj" \
-  -scheme MPEGStreamEdit \
-  -destination 'platform=macOS' \
-  -configuration "$CONFIG" \
-  -derivedDataPath "$DERIVED" \
+build_cmd=(
+  xcodebuild
+  -project "$ROOT/App/MPEGStreamEdit.xcodeproj"
+  -scheme MPEGStreamEdit
+  -destination 'platform=macOS'
+  -configuration "$CONFIG"
+  -derivedDataPath "$DERIVED"
   build
+)
+settings_cmd=(
+  xcodebuild
+  -project "$ROOT/App/MPEGStreamEdit.xcodeproj"
+  -scheme MPEGStreamEdit
+  -destination 'platform=macOS'
+  -configuration "$CONFIG"
+  -derivedDataPath "$DERIVED"
+  -showBuildSettings
+)
+if [[ ${#XCODE_SETTINGS[@]} -gt 0 ]]; then
+  build_cmd+=("${XCODE_SETTINGS[@]}")
+  settings_cmd+=("${XCODE_SETTINGS[@]}")
+fi
+"${build_cmd[@]}"
 
-settings=$(
-  xcodebuild \
-    -project "$ROOT/App/MPEGStreamEdit.xcodeproj" \
-    -scheme MPEGStreamEdit \
-    -destination 'platform=macOS' \
-    -configuration "$CONFIG" \
-    -derivedDataPath "$DERIVED" \
-    -showBuildSettings
-) || exit 1
+settings=$("${settings_cmd[@]}") || exit 1
 
 parsed=$(
   printf '%s\n' "$settings" | awk -F ' = ' '
@@ -154,6 +193,23 @@ elif [[ -e "${FFMPEG_PATH:-/opt/homebrew/bin/ffmpeg}" ]]; then
       fi
     fi
   fi
+fi
+
+# Patch the plist before bundle-deps.sh signs the app. Omitting the flag
+# leaves the deployment target written by Xcode (14.0) unchanged.
+if [[ -n "$LS_MINIMUM_SYSTEM_VERSION" ]]; then
+  plist="$APP/Contents/Info.plist"
+  if [[ ! -f "$plist" ]]; then
+    echo "error: Info.plist not found at $plist" >&2
+    exit 1
+  fi
+  chmod u+w "$plist"
+  if /usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" "$plist" >/dev/null 2>&1; then
+    /usr/libexec/PlistBuddy -c "Set :LSMinimumSystemVersion $LS_MINIMUM_SYSTEM_VERSION" "$plist"
+  else
+    /usr/libexec/PlistBuddy -c "Add :LSMinimumSystemVersion string $LS_MINIMUM_SYSTEM_VERSION" "$plist"
+  fi
+  echo "Set LSMinimumSystemVersion to $LS_MINIMUM_SYSTEM_VERSION" >&2
 fi
 
 "$ROOT/scripts/bundle-deps.sh" "$APP" --sign-identity "$SIGN_IDENTITY"

@@ -9,6 +9,7 @@ It lives in this repo, not in a personal Grok config.
 | Piece | Path | What it does |
 | --- | --- | --- |
 | Grok hook | `.grok/hooks/tdd.json` | Grok Build runs this when the project root is this repo |
+| Copilot hook | `.github/hooks/tdd.json` | Copilot runs this when the project root is this repo |
 | Gate | `scripts/tdd_guard.py` | Denies a `Sources/**/*.swift` edit unless XCTest is red |
 | Test command | `scripts/tdd-xctest.sh` | Runs `swift test` and writes `.grok/tdd-state.json` |
 | Commit backstop | `.githooks/commit-msg` | Rejects a commit that changes Sources Swift and not Tests |
@@ -73,3 +74,7 @@ git config core.hooksPath .githooks
 ```
 
 `git commit --no-verify` skips the commit hook. It does not disable the Grok hook.
+
+## Copilot
+
+The same gate runs for GitHub Copilot from `.github/hooks/tdd.json`. It invokes `scripts/tdd_guard.py` with `TDD_GUARD_FORMAT=copilot` so `preToolUse` returns `permissionDecision` JSON. `agentStop` uses the same `decision: block` shape as Grok's `Stop`. Shared state stays in `.grok/tdd-state.json`. Trust the folder in Copilot for project hooks to load.

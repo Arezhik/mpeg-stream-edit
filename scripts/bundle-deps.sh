@@ -290,7 +290,8 @@ rewrite_deps() {
   local name dep base new deps
   name=$(basename "$file")
   chmod u+w "$file"
-  codesign --remove-signature "$file" 2>/dev/null || true
+  # Do not codesign --remove-signature first. That can pack __LINKEDIT so
+  # install_name_tool rejects the file. Sign again after the rewrite.
   if [[ "$mode" == "dylib" ]]; then
     install_name_tool -id "@rpath/$name" "$file"
   fi
