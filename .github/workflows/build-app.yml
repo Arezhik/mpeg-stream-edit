@@ -119,7 +119,8 @@ jobs:
             --sign-identity -
             --min-macos 15.0
           )
-          wrap_dir=""
+          xcodebuild_wrap=""
+          codesign_wrap=""
           saved_path="$PATH"
           if [[ "$legacy" == 0 ]]; then
             package_cmd+=(
@@ -136,24 +137,53 @@ jobs:
               echo "error: xcodebuild not found" >&2
               exit 1
             fi
-            wrap_dir="$(mktemp -d)"
+            xcodebuild_wrap="$(mktemp -d)"
             printf '%s\n' \
               '#!/bin/bash' \
               'set -euo pipefail' \
               'exec "$XCODEBUILD_REAL" "$@" ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO' \
-              > "$wrap_dir/xcodebuild"
-            chmod +x "$wrap_dir/xcodebuild"
+              > "$xcodebuild_wrap/xcodebuild"
+            chmod +x "$xcodebuild_wrap/xcodebuild"
             export XCODEBUILD_REAL="$real_xcodebuild"
-            export PATH="$wrap_dir:$PATH"
+            export PATH="$xcodebuild_wrap:$PATH"
           fi
 
-          "${package_cmd[@]}" | tee "$log"
-          if [[ -n "$wrap_dir" ]]; then
-            export PATH="$saved_path"
-            rm -rf "$wrap_dir"
-            wrap_dir=""
-            unset XCODEBUILD_REAL
+          # Older bundle-deps.sh runs codesign --remove-signature before
+          # install_name_tool, which can leave __LINKEDIT unpackable. Skip only
+          # that invocation. Every other codesign call uses the real tool.
+          # Current refs no longer remove the signature; the wrapper is a no-op
+          # for them. Restore PATH before later codesign --verify steps.
+          real_codesign="$(command -v codesign)"
+          if [[ -z "$real_codesign" ]]; then
+            echo "error: codesign not found" >&2
+            exit 1
           fi
+          codesign_wrap="$(mktemp -d)"
+          printf '%s\n' \
+            '#!/bin/bash' \
+            'set -euo pipefail' \
+            'if [[ "${1:-}" == "--remove-signature" && $# -eq 2 ]]; then' \
+            '  exit 0' \
+            'fi' \
+            'exec "$CODESIGN_REAL" "$@"' \
+            > "$codesign_wrap/codesign"
+          chmod +x "$codesign_wrap/codesign"
+          export CODESIGN_REAL="$real_codesign"
+          export PATH="$codesign_wrap:$PATH"
+
+          "${package_cmd[@]}" | tee "$log"
+          export PATH="$saved_path"
+          hash -r
+          if [[ -n "$codesign_wrap" ]]; then
+            rm -rf "$codesign_wrap"
+            codesign_wrap=""
+          fi
+          if [[ -n "$xcodebuild_wrap" ]]; then
+            rm -rf "$xcodebuild_wrap"
+            xcodebuild_wrap=""
+          fi
+          unset CODESIGN_REAL
+          unset XCODEBUILD_REAL
           packaged="$(tail -n 1 "$log")"
           rm -f "$log"
 
