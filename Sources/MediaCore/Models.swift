@@ -180,6 +180,38 @@ public struct TimelinePoint: Equatable, Sendable {
     public var timelineTime: TimeInterval
 }
 
+public struct TimelineSegmentRow: Equatable, Identifiable, Sendable {
+    public var id: UUID
+    public var segmentID: UUID
+    public var sourceName: String
+    public var timelineStart: TimeInterval
+    public var timelineEnd: TimeInterval
+    public var sourceIn: TimeInterval
+    public var sourceOut: TimeInterval
+
+    public var duration: TimeInterval {
+        timelineEnd - timelineStart
+    }
+
+    public init(
+        id: UUID = UUID(),
+        segmentID: UUID,
+        sourceName: String,
+        timelineStart: TimeInterval,
+        timelineEnd: TimeInterval,
+        sourceIn: TimeInterval,
+        sourceOut: TimeInterval
+    ) {
+        self.id = id
+        self.segmentID = segmentID
+        self.sourceName = sourceName
+        self.timelineStart = timelineStart
+        self.timelineEnd = timelineEnd
+        self.sourceIn = sourceIn
+        self.sourceOut = sourceOut
+    }
+}
+
 /// Kept spans in play order. Timeline time is the concatenation of those spans.
 /// Segment in/out points stay in source time, so a second file that starts at
 /// timeline 00:10:00 still has its own source times.
@@ -206,6 +238,26 @@ public struct ProjectTimeline: Equatable, Sendable {
 
     public var duration: TimeInterval {
         segments.reduce(0) { $0 + $1.duration }
+    }
+
+    public var segmentRows: [TimelineSegmentRow] {
+        var cursor = 0.0
+        var rows: [TimelineSegmentRow] = []
+        for segment in segments {
+            let start = cursor
+            let end = start + segment.duration
+            cursor = end
+            rows.append(TimelineSegmentRow(
+                id: segment.id,
+                segmentID: segment.id,
+                sourceName: segment.sourceURL.lastPathComponent,
+                timelineStart: start,
+                timelineEnd: end,
+                sourceIn: segment.inPoint,
+                sourceOut: segment.outPoint
+            ))
+        }
+        return rows
     }
 
     public func point(at timelineTime: TimeInterval) -> TimelinePoint? {
