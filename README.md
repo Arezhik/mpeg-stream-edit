@@ -17,18 +17,46 @@ Existing MPEG-2 tools only convert formats. This one edits the stream in place, 
 ## Status
 The edit model plans every kept segment, keeps audio, and leaves In and Out on the chosen frame. While Preserve GOPs is off, a cut extends In backward and Out forward, never to the nearest keyframe. The runner uses a bundled or Homebrew ffmpeg, returns the real exit status, and cancels with SIGTERM then SIGKILL. The player is in the tree: JKL shuttle, frame step, click-to-seek, and a Metal viewport. The timeline sits under the picture: keyframe ticks, In and Out marks that stay where you put them, and ⌘X to cut that span out to the GOP edges. Delete and Forward Delete do not cut. Playback time is the kept timeline, so a removed section is skipped. Export… writes that timeline with stream copy by default. A folder drop runs one or two of those copies at a time.
 
-## Run on a Mac
-Install libmpv (`brew install mpv`) so `libmpv.2.dylib` is on the machine, then generate the Xcode project from `App/`:
+## Development setup on macOS
+
+Use an Apple Silicon Mac running macOS 14 or later. Install Xcode 16 or later (Swift 6 toolchain), launch it once to finish setup, and accept its license. The standalone Command Line Tools package is not enough to build and run the SwiftUI app. If Xcode is installed at the standard path but its tools are not selected:
 
 ```bash
-cd App && xcodegen generate && open MPEGStreamEdit.xcodeproj
+sudo xcode-select --switch /Applications/Xcode.app/Contents/Developer
+sudo xcodebuild -license accept
 ```
 
-Core tests do not need the app window:
+Install the project generator and playback/export tools with Homebrew:
 
 ```bash
-swift test
+brew install xcodegen mpv ffmpeg
 ```
+
+Confirm Xcode's tools are selected, then generate and open the project:
+
+```bash
+xcodebuild -version
+swift --version
+cd App
+xcodegen generate
+open MPEGStreamEdit.xcodeproj
+```
+
+In Xcode, select the `MPEGStreamEdit` scheme and run the app. `mpv` provides `libmpv.2.dylib`; Homebrew's `ffmpeg` and `ffprobe` are used for probing and export during development.
+
+Core package tests do not require the app window or Xcode project generation. From the repository root, run:
+
+```bash
+swift test -Xswiftc -strict-concurrency=complete -Xswiftc -warnings-as-errors
+```
+
+For command-line app builds after generating the project:
+
+```bash
+xcodebuild -project App/MPEGStreamEdit.xcodeproj -scheme MPEGStreamEdit -destination 'platform=macOS' build
+```
+
+After cloning, enable the repository's commit hook with `git config core.hooksPath .githooks`. See [docs/TDD.md](docs/TDD.md) for the test-first workflow.
 
 ## Package a zip
 
