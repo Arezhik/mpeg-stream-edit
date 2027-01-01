@@ -112,6 +112,8 @@ final class ExportQueueTests: XCTestCase {
         guard case .ready(let plain) = mpg else { return XCTFail("\(mpg)") }
         XCTAssertNil(plain.warning)
         XCTAssertEqual(plain.steps.count, 1)
+        XCTAssertTrue(plain.steps[0].arguments.contains("vob"))
+        XCTAssertFalse(warned.steps[0].arguments.contains("vob"))
     }
 
     func testTwoSpansNeedScratchAndThenPlan() {
@@ -141,5 +143,8 @@ final class ExportQueueTests: XCTestCase {
         guard case .ready(let plan) = ready else { return XCTFail("\(ready)") }
         XCTAssertGreaterThan(plan.steps.count, 1)
         XCTAssertNil(plan.warning)
+        XCTAssertTrue(plan.steps[0].arguments.contains("mpegts"))
+        XCTAssertFalse(plan.steps[0].arguments.contains("vob"))
+        XCTAssertTrue(plan.steps.last?.arguments.contains("vob") ?? false)
     }
 }
