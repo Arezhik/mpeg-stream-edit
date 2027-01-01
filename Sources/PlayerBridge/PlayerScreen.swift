@@ -217,33 +217,43 @@ public struct PlayerScreen: View {
                                 let row = model.editSegmentRows[index]
                                 let isCurrent = model.time >= row.timelineStart &&
                                     (model.time < row.timelineEnd || (index == model.editSegmentRows.count - 1 && model.time <= row.timelineEnd))
-                                Button {
-                                    model.seek(to: row.timelineStart)
-                                } label: {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text("\(index + 1). \(row.sourceName)")
-                                            .font(.caption)
-                                            .lineLimit(1)
-                                        Text("\(TimecodeFormat.string(seconds: row.timelineStart, fps: model.fps))–\(TimecodeFormat.string(seconds: row.timelineEnd, fps: model.fps))")
-                                            .font(.system(.caption2, design: .monospaced))
-                                            .foregroundStyle(.secondary)
-                                        Text("Duration \(TimecodeFormat.string(seconds: row.duration, fps: model.fps))")
-                                            .font(.system(.caption2, design: .monospaced))
-                                            .foregroundStyle(.secondary)
-                                        Text("Source \(TimecodeFormat.string(seconds: row.sourceIn, fps: model.fps))–\(TimecodeFormat.string(seconds: row.sourceOut, fps: model.fps))")
-                                            .font(.system(.caption2, design: .monospaced))
-                                            .foregroundStyle(.tertiary)
-                                    }
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 5)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("\(index + 1). \(row.sourceName)")
+                                        .font(.caption)
+                                        .lineLimit(1)
+                                    Text("\(TimecodeFormat.string(seconds: row.timelineStart, fps: model.fps))–\(TimecodeFormat.string(seconds: row.timelineEnd, fps: model.fps))")
+                                        .font(.system(.caption2, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                    Text("Duration \(TimecodeFormat.string(seconds: row.duration, fps: model.fps))")
+                                        .font(.system(.caption2, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                    Text("Source \(TimecodeFormat.string(seconds: row.sourceIn, fps: model.fps))–\(TimecodeFormat.string(seconds: row.sourceOut, fps: model.fps))")
+                                        .font(.system(.caption2, design: .monospaced))
+                                        .foregroundStyle(.tertiary)
                                 }
-                                .buttonStyle(.bordered)
-                                .background(isCurrent ? Color.accentColor.opacity(0.16) : Color.clear)
-                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 6)
+                                        .fill(isCurrent ? Color.accentColor.opacity(0.38) : Color.clear)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6)
+                                        .strokeBorder(
+                                            isCurrent ? Color.accentColor : Color.secondary.opacity(0.45),
+                                            lineWidth: isCurrent ? 2 : 1
+                                        )
+                                )
+                                .contentShape(RoundedRectangle(cornerRadius: 6))
                                 .onTapGesture(count: 2) {
                                     model.selectSegment(row)
                                 }
+                                .onTapGesture(count: 1) {
+                                    model.seek(to: row.timelineStart)
+                                }
                                 .help("Single-click seeks; double-click selects this kept segment")
+                                .accessibilityAddTraits(.isButton)
+                                .accessibilityLabel(isCurrent ? "Playhead, segment \(index + 1)" : "Segment \(index + 1)")
                             }
                         }
                         .padding(.horizontal, 12)

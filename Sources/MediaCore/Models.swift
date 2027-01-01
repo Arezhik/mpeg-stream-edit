@@ -283,7 +283,8 @@ public enum TimecodeParser {
             }
 
             if parts.count == 2 {
-                guard parts[0].count == 2, parts[1].count == 2,
+                // Minutes may omit a leading zero ("5:12"). Seconds stay two digits so "1:2" is rejected.
+                guard !parts[0].isEmpty, parts[1].count == 2,
                       let minutes = Int(parts[0]), minutes >= 0,
                       let seconds = Int(parts[1]), (0...59).contains(seconds) else {
                     return nil

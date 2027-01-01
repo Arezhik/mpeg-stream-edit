@@ -51,6 +51,15 @@ final class EditHistoryTests: XCTestCase {
         XCTAssertEqual(restored?.state.marks.inMark, 1)
         XCTAssertNil(restored?.state.marks.outMark)
         XCTAssertEqual(restored?.seeksPlayhead, false)
+        XCTAssertTrue(history.canUndo)
+        XCTAssertEqual(history.undoMenuTitle, "Undo Mark In")
+
+        let earlier = history.undo()
+        XCTAssertEqual(earlier?.action, .markIn)
+        XCTAssertNil(earlier?.state.marks.inMark)
+        XCTAssertNil(earlier?.state.marks.outMark)
+        XCTAssertEqual(earlier?.state.playhead, 1)
+        XCTAssertEqual(earlier?.seeksPlayhead, false)
         XCTAssertFalse(history.canUndo)
         XCTAssertNil(history.undo())
     }
@@ -218,7 +227,7 @@ final class EditHistoryTests: XCTestCase {
         var history = EditHistory()
         XCTAssertTrue(history.record(action: .cut, before: beforeFirst, after: between))
         XCTAssertTrue(history.record(action: .cut, before: between, after: done))
-        XCTAssertEqual(EditHistory.limit, 1)
+        XCTAssertEqual(EditHistory.limit, 10)
 
         let restored = history.undo()
         XCTAssertEqual(restored?.state.timeline, afterFirst)
@@ -228,6 +237,17 @@ final class EditHistoryTests: XCTestCase {
         XCTAssertEqual(restored?.state.timelineEdited, true)
         XCTAssertEqual(restored?.state.playhead, 3)
         XCTAssertEqual(restored?.seeksPlayhead, true)
+        XCTAssertTrue(history.canUndo)
+
+        let earlier = history.undo()
+        XCTAssertEqual(earlier?.state.timeline, original)
+        XCTAssertEqual(earlier?.state.marks.inMark, 2)
+        XCTAssertEqual(earlier?.state.marks.outMark, 4)
+        XCTAssertNil(earlier?.state.markNote)
+        XCTAssertEqual(earlier?.state.timelineEdited, false)
+        XCTAssertEqual(earlier?.state.playhead, 5)
+        XCTAssertEqual(earlier?.seeksPlayhead, true)
+        XCTAssertFalse(history.canUndo)
         XCTAssertNil(history.undo())
     }
 
@@ -317,7 +337,7 @@ final class EditHistoryTests: XCTestCase {
             XCTAssertNotNil(history.undo())
         }
         XCTAssertFalse(history.canUndo)
-        XCTAssertFalse(history.canRedo)
+        XCTAssertTrue(history.canRedo)
         XCTAssertNil(history.undo())
 
         XCTAssertNotNil(history.redo())

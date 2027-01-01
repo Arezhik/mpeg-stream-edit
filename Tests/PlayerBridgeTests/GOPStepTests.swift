@@ -29,6 +29,14 @@ final class GOPStepTests: XCTestCase {
         XCTAssertNil(GOPStep.next(after: 1, keyframes: []))
         XCTAssertNil(GOPStep.previous(before: 1, keyframes: []))
     }
+
+    func testAtOrBeforeStaysOnTheCurrentKeyframe() {
+        XCTAssertEqual(GOPStep.atOrBefore(time: 0.75, keyframes: keys), 0.5)
+        XCTAssertEqual(GOPStep.atOrBefore(time: 0.5, keyframes: keys), 0.5)
+        XCTAssertEqual(GOPStep.atOrBefore(time: 0, keyframes: keys), 0)
+        XCTAssertNil(GOPStep.atOrBefore(time: -0.1, keyframes: keys))
+        XCTAssertNil(GOPStep.atOrBefore(time: 1, keyframes: []))
+    }
 }
 
 final class ArrowKeyTests: XCTestCase {

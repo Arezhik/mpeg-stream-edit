@@ -120,6 +120,7 @@ public final class PlayerModel {
     nonisolated private let gopSession = GOPFillSession()
     private var scrubbing = false
     private var repeatedSelectionActive = false
+    private var navigationOnce = NavigationKeyOnce()
     private var scrubTarget: TimeInterval?
     private var scrubArmed = false
     private var scrubGeneration = 0
@@ -463,11 +464,10 @@ public final class PlayerModel {
 
     public func jumpTimeline(offset: TimeInterval) {
         guard phase == .ready || phase == .loading, duration > 0 else { return }
+        guard navigationOnce.shouldRun(Self.navigationJumpName(offset), now: ProcessInfo.processInfo.systemUptime) else { return }
         let wasPlaying = shuttleRate != 0
-        var target = TimelineJump.target(current: time, offset: offset, duration: duration)
-        if !wasPlaying {
-            target = keyframeTimes.reversed().first(where: { $0 <= target + 0.000_5 }) ?? target
-        }
+        let raw = TimelineJump.target(current: time, offset: offset, duration: duration)
+        let target = TimelineJump.landing(target: raw, keyframes: keyframeTimes, playing: wasPlaying)
         seek(timeline: target, pausing: !wasPlaying)
     }
 
@@ -479,7 +479,8 @@ public final class PlayerModel {
 
     public func goToPreviousKeyframe() {
         guard phase == .ready || phase == .loading else { return }
-        let target = GOPStep.previous(before: time, keyframes: keyframeTimes) ?? 0
+        guard let target = GOPStep.atOrBefore(time: time, keyframes: keyframeTimes) else { return }
+        if abs(target - time) <= 0.000_5 { return }
         seek(timeline: target, pausing: true)
     }
 
@@ -1222,6 +1223,13 @@ public final class PlayerModel {
         let after = times.filter { $0 > around + 0.000_5 }.prefix(3)
         let slice = (Array(before) + on + Array(after)).map { String(format: "%.6f", $0) }
         return "[\(slice.joined(separator: ","))]"
+    }
+
+    private static func navigationJumpName(_ offset: TimeInterval) -> String {
+        if offset <= -60 { return "home" }
+        if offset >= 60 { return "end" }
+        if offset < 0 { return "pageUp" }
+        return "pageDown"
     }
 
     private static func navigationKeyName(_ key: TransportKey) -> String? {
