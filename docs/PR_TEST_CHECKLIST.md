@@ -11,8 +11,8 @@ Use a short MPEG-2 or TS you already have (the TiVo recording is the usual one).
 | Left shows the previous frame and stays there. Right shows the next frame. | |
 | Up goes to the previous GOP, toward the start. Down goes to the next GOP. | |
 | Click the picture seeks. Dragging the timeline follows the cursor. Release seeks once. | |
-| I sets In on the chosen frame. O sets Out on the chosen frame. The playhead does not move. Delete, while Preserve GOPs is off, removes at least that span (In backward, Out forward). No keyframe in that direction leaves that edge. | |
-| Delete removes that span. Playback skips it and does not pause. Audio is still there. | |
+| I sets In on the chosen frame. O sets Out on the chosen frame. The playhead does not move. ⌘X, while Preserve GOPs is off, removes at least that span (In backward, Out forward). No keyframe in that direction leaves that edge. The Delete key does not. | |
+| ⌘X removes that span. Playback skips it and does not pause. Audio is still there. In a text field, and in Batch and Settings, ⌘X cuts text and does not cut the timeline. | |
 | Export… Lossless Trim writes a file that is not the source. Cancel stops ffmpeg. | |
 | Batch on a folder writes `name.cut.ext` beside each file and does not overwrite the source. | |
 
