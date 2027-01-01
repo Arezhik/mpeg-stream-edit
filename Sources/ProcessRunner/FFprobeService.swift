@@ -195,7 +195,8 @@ public struct FFprobeService: Sendable {
         ])
         let clock = try await diagnosticClock(path: path)
         let fromPackets = ProbeDecode.keyframeTimes(from: packets.stdout)
-        if !fromPackets.isEmpty || ProbeDecode.sawKeyframeFlags(in: packets.stdout) {
+        let incomplete = ProbeDecode.keyframeRowsLackTimestamps(packets.stdout)
+        if !incomplete && (!fromPackets.isEmpty || ProbeDecode.sawKeyframeFlags(in: packets.stdout)) {
             return KeyframeRead(
                 times: fromPackets,
                 ptsPresent: clock.ptsPresent,
@@ -207,12 +208,28 @@ public struct FFprobeService: Sendable {
             "-v", "error", "-select_streams", "v:0", "-skip_frame", "nokey",
             "-show_entries", "frame=best_effort_timestamp_time,key_frame", "-of", "csv=p=0", path,
         ])
-        let times = ProbeDecode.keyframeTimes(from: frames.stdout)
+        let frameTimes = ProbeDecode.keyframeTimes(from: frames.stdout)
+        if incomplete && frameTimes.count > fromPackets.count {
+            return KeyframeRead(
+                times: frameTimes,
+                ptsPresent: clock.ptsPresent,
+                dtsPresent: clock.dtsPresent,
+                source: "best_effort_timestamp_time"
+            )
+        }
+        if !fromPackets.isEmpty || ProbeDecode.sawKeyframeFlags(in: packets.stdout) {
+            return KeyframeRead(
+                times: fromPackets,
+                ptsPresent: clock.ptsPresent,
+                dtsPresent: clock.dtsPresent,
+                source: "pts_time"
+            )
+        }
         return KeyframeRead(
-            times: times,
+            times: frameTimes,
             ptsPresent: clock.ptsPresent,
             dtsPresent: clock.dtsPresent,
-            source: times.isEmpty ? "none" : "best_effort_timestamp_time"
+            source: frameTimes.isEmpty ? "none" : "best_effort_timestamp_time"
         )
     }
 

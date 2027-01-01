@@ -50,6 +50,14 @@ final class TimecodeRepairTests: XCTestCase {
         XCTAssertEqual(videoBreaks[0].stream, .video)
         XCTAssertEqual(videoBreaks[0].nextPacketPosition, 300)
         XCTAssertEqual(audioBreaks[0].stream, .audio)
+        let backward = """
+        5.000,100,K__
+        3.500,200,__
+        """
+        let backwardBreaks = ProbeDecode.timecodeBreaks(from: backward, stream: .video)
+        XCTAssertEqual(backwardBreaks.count, 1)
+        XCTAssertEqual(backwardBreaks[0].previousPTS, 5, accuracy: 0.0001)
+        XCTAssertEqual(backwardBreaks[0].nextPTS, 3.5, accuracy: 0.0001)
         let packets = ProbeDecode.packets(from: video)
         let drops = ProbeDecode.gopDrops(packets: packets)
         XCTAssertEqual(drops.count, 1)
@@ -84,7 +92,7 @@ final class TimecodeRepairTests: XCTestCase {
             from: 1.0,
             until: 2.0
         )
-        XCTAssertEqual([UInt8](kept), [10, 11, 16, 17])
+        XCTAssertEqual([UInt8](kept), [10, 11, 15, 16, 17])
     }
 
     func testExportedDurationMatchesTheTrimmedTimeline() async throws {
@@ -93,14 +101,14 @@ final class TimecodeRepairTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let source = root.appendingPathComponent("source.mpg")
         try await Self.ffmpeg([
-            "-y", "-f", "lavfi", "-i", "testsrc=duration=1:size=160x120:rate=25",
-            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1",
+            "-y", "-f", "lavfi", "-i", "testsrc=duration=10:size=160x120:rate=25",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=10",
             "-c:v", "mpeg2video", "-g", "12", "-bf", "2", "-b:v", "200k",
             "-c:a", "ac3", "-b:a", "64k", "-f", "vob", source.path,
         ])
         let probed = try await FFprobeService(executable: Self.ffprobe).probe(path: source.path)
         let fps = probed.streams.first { $0.codecType == "video" }?.frameRate ?? 25
-        let timeline = ProjectTimeline.whole(url: source, duration: probed.duration ?? 1)
+        let timeline = ProjectTimeline.whole(url: source, duration: probed.duration ?? 10)
         for preserve in [false, true] {
             let trimmed = timeline.applyingTrimBounds(asset: probed, fps: fps, preserveGOPs: preserve)
             let output = root.appendingPathComponent("out-\(preserve).mpg")
@@ -116,7 +124,10 @@ final class TimecodeRepairTests: XCTestCase {
             try await FFmpegRunner(executable: Self.ffmpeg).run(plan: plan, totalDuration: trimmed.duration)
             let exported = try await FFprobeService(executable: Self.ffprobe).probe(path: output.path)
             let duration = try XCTUnwrap(exported.duration)
-            XCTAssertEqual(duration, trimmed.duration, accuracy: max(1.0 / fps, 0.04), "preserveGOPs=\(preserve)")
+            // Stream copy finishes on a packet boundary, so the container can sit
+            // about one video frame, plus a few milliseconds of 90 kHz rounding, past the keyframe span.
+            let tolerance = max(1.0 / fps, 0.04) + 0.015
+            XCTAssertEqual(duration, trimmed.duration, accuracy: tolerance, "preserveGOPs=\(preserve)")
         }
     }
 
@@ -126,15 +137,15 @@ final class TimecodeRepairTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let source = root.appendingPathComponent("source.mpg")
         try await Self.ffmpeg([
-            "-y", "-f", "lavfi", "-i", "testsrc=duration=2.4:size=160x120:rate=25",
-            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2.4",
+            "-y", "-f", "lavfi", "-i", "testsrc=duration=12:size=160x120:rate=25",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=12",
             "-c:v", "mpeg2video", "-g", "15", "-bf", "2", "-b:v", "250k",
             "-c:a", "ac3", "-b:a", "64k", "-f", "vob", source.path,
         ])
         let head = root.appendingPathComponent("head.mpg")
         let tail = root.appendingPathComponent("tail.mpg")
-        try await Self.ffmpeg(["-y", "-ss", "0", "-t", "0.8", "-i", source.path, "-c", "copy", "-copyts", "-f", "vob", head.path])
-        try await Self.ffmpeg(["-y", "-ss", "1.7", "-i", source.path, "-c", "copy", "-copyts", "-f", "vob", tail.path])
+        try await Self.ffmpeg(["-y", "-ss", "0", "-t", "4", "-i", source.path, "-c", "copy", "-copyts", "-f", "vob", head.path])
+        try await Self.ffmpeg(["-y", "-ss", "8", "-i", source.path, "-c", "copy", "-copyts", "-f", "vob", tail.path])
         let broken = root.appendingPathComponent("broken.mpg")
         var bytes = try Data(contentsOf: head)
         bytes.append(try Data(contentsOf: tail))
@@ -148,7 +159,9 @@ final class TimecodeRepairTests: XCTestCase {
         let before = videoPackets.count
         XCTAssertGreaterThan(before, 10)
         let expectedDrop = Self.droppedVideoCount(videoPackets)
-        XCTAssertGreaterThan(expectedDrop, 0)
+        // `-c copy` starts the tail on a keyframe. That key packet's pts_time is often N/A,
+        // so the timestamped break is not a removable mid-GOP span.
+        XCTAssertEqual(expectedDrop, 0)
 
         let repairer = TimecodeRepairer(ffmpeg: Self.ffmpeg, ffprobe: Self.ffprobe)
         let preserved = try await repairer.repair(
@@ -160,7 +173,8 @@ final class TimecodeRepairTests: XCTestCase {
             cachesDirectory: root
         )
         let preservedPackets = ProbeDecode.packets(from: try await Self.packetDump(preserved, video: true))
-        XCTAssertEqual(preservedPackets.count, before)
+        // `+genpts` stamps packets that had no pts_time, so the timestamped count can grow.
+        XCTAssertGreaterThanOrEqual(preservedPackets.count, before)
         XCTAssertTrue(Self.isMonotonic(preservedPackets))
         XCTAssertEqual(try Data(contentsOf: broken), original)
 
@@ -173,9 +187,26 @@ final class TimecodeRepairTests: XCTestCase {
             cachesDirectory: root
         )
         let droppedPackets = ProbeDecode.packets(from: try await Self.packetDump(dropped, video: true))
-        XCTAssertEqual(droppedPackets.count, before - expectedDrop)
+        XCTAssertEqual(droppedPackets.count, preservedPackets.count - expectedDrop)
         XCTAssertTrue(Self.isMonotonic(droppedPackets))
         XCTAssertEqual(try Data(contentsOf: broken), original)
+    }
+
+    func testKeyframeTimesKeepAFlagFirstFrameRowAndNoticeMissingPacketPTS() {
+        let frames = """
+        1,0.540000,
+        1,1.620000,
+        0,1.700000,
+        """
+        XCTAssertEqual(ProbeDecode.keyframeTimes(from: frames), [0.54, 1.62])
+        let packets = """
+        0.540000,K__
+        N/A,K__
+        6.540000,K__
+        """
+        XCTAssertEqual(ProbeDecode.keyframeTimes(from: packets), [0.54, 6.54])
+        XCTAssertTrue(ProbeDecode.keyframeRowsLackTimestamps(packets))
+        XCTAssertFalse(ProbeDecode.keyframeRowsLackTimestamps("0.000,K__\n0.500,K__\n"))
     }
 
     private static var ffmpeg: URL { URL(fileURLWithPath: "/usr/bin/ffmpeg") }

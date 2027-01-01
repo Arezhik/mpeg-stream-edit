@@ -188,7 +188,11 @@ public struct TimecodeRepairer: Sendable {
             "-of", "csv=p=0", source.path,
         ])
         let videoPackets = ProbeDecode.packets(from: videoText)
-        let drops = ProbeDecode.gopDrops(packets: videoPackets)
+        // An empty interval (no later keyframe with a pts) has nothing to remove.
+        // Splitting the program stream there drops pictures the range does not name.
+        let drops = ProbeDecode.gopDrops(packets: videoPackets).filter {
+            $0.nextKeyframePTS > $0.firstDroppedPTS + 0.000_5
+        }
         if drops.isEmpty {
             try await preserve(source: source, output: output, scratch: scratch, frameRate: frameRate, hasAudio: hasAudio, audioCodec: audioCodec)
             return

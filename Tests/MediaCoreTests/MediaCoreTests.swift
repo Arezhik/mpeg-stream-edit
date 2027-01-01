@@ -225,7 +225,7 @@ final class MediaCoreTests: XCTestCase {
             fps: 25
         )
         XCTAssertEqual(offAligned.steps[0].arguments, onAligned.steps[0].arguments)
-        XCTAssertTrue(containsSequence(offAligned.steps[0].arguments, ["-ss", "2.400000", "-t", "4.800000"]))
+        XCTAssertTrue(containsSequence(offAligned.steps[0].arguments, ["-ss", "2.400000", "-i", "/in.mpg", "-t", "4.800000"]))
 
         let whole = ProjectTimeline.whole(url: url, duration: 10)
         let trimmed = whole.applyingTrimBounds(asset: clip, fps: 25, preserveGOPs: false)
