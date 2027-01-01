@@ -220,4 +220,25 @@ final class TransportTests: XCTestCase {
         XCTAssertEqual(ShuttleBadge.string(rate: 0), "Paused")
         XCTAssertEqual(ShuttleBadge.string(rate: -4), "\u{2212}4\u{00d7}")
     }
+
+    func testTimelineJumpClampsAndUsesTimelineDuration() {
+        XCTAssertEqual(TimelineJump.target(current: 30, offset: -60, duration: 100), 0)
+        XCTAssertEqual(TimelineJump.target(current: 30, offset: 60, duration: 100), 90)
+        XCTAssertEqual(TimelineJump.target(current: 30, offset: 10, duration: 35), 35)
+        XCTAssertEqual(TimelineJump.target(current: 30, offset: -10, duration: 35), 20)
+    }
+
+    func testSegmentSelectionMakesExactTimelineMarks() {
+        let row = TimelineSegmentRow(
+            segmentID: UUID(),
+            sourceName: "clip.mpg",
+            timelineStart: 3,
+            timelineEnd: 7,
+            sourceIn: 11,
+            sourceOut: 15
+        )
+        let marks = SegmentSelection.marks(row: row)
+        XCTAssertEqual(marks.inMark, 3)
+        XCTAssertEqual(marks.outMark, 7)
+    }
 }

@@ -26,6 +26,7 @@ public enum EditStripLayout: Sendable {
 #if os(macOS)
 import AppKit
 import Metal
+import MediaCore
 import SwiftUI
 
 public struct PlayerScreen: View {
@@ -55,6 +56,9 @@ public struct PlayerScreen: View {
         }
         .sheet(isPresented: $showingExport) {
             ExportSheet(model: model, run: exportRun)
+        }
+        .sheet(isPresented: $model.showGoToTimeSheet) {
+            GoToTimeSheet(model: model)
         }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
@@ -193,7 +197,7 @@ public struct PlayerScreen: View {
 
     private var editSegmentList: some View {
         Group {
-            if model.editSegmentRows.count > 1 {
+            if model.editSegmentRows.count >= 1 {
                 VStack(spacing: 0) {
                     HStack {
                         Text("Kept Segments")
@@ -209,23 +213,37 @@ public struct PlayerScreen: View {
 
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
-                            ForEach(model.editSegmentRows) { row in
+                            ForEach(model.editSegmentRows.indices, id: \.self) { index in
+                                let row = model.editSegmentRows[index]
+                                let isCurrent = model.time >= row.timelineStart &&
+                                    (model.time < row.timelineEnd || (index == model.editSegmentRows.count - 1 && model.time <= row.timelineEnd))
                                 Button {
                                     model.seek(to: row.timelineStart)
                                 } label: {
                                     VStack(alignment: .leading, spacing: 2) {
-                                        Text(row.sourceName)
+                                        Text("\(index + 1). \(row.sourceName)")
                                             .font(.caption)
                                             .lineLimit(1)
-                                        Text(TimecodeFormat.string(seconds: row.timelineStart, fps: model.fps))
+                                        Text("\(TimecodeFormat.string(seconds: row.timelineStart, fps: model.fps))–\(TimecodeFormat.string(seconds: row.timelineEnd, fps: model.fps))")
                                             .font(.system(.caption2, design: .monospaced))
                                             .foregroundStyle(.secondary)
+                                        Text("Duration \(TimecodeFormat.string(seconds: row.duration, fps: model.fps))")
+                                            .font(.system(.caption2, design: .monospaced))
+                                            .foregroundStyle(.secondary)
+                                        Text("Source \(TimecodeFormat.string(seconds: row.sourceIn, fps: model.fps))–\(TimecodeFormat.string(seconds: row.sourceOut, fps: model.fps))")
+                                            .font(.system(.caption2, design: .monospaced))
+                                            .foregroundStyle(.tertiary)
                                     }
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 5)
                                 }
                                 .buttonStyle(.bordered)
-                                .help("Double-click-equivalent: seek to this kept segment")
+                                .background(isCurrent ? Color.accentColor.opacity(0.16) : Color.clear)
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                                .onTapGesture(count: 2) {
+                                    model.selectSegment(row)
+                                }
+                                .help("Single-click seeks; double-click selects this kept segment")
                             }
                         }
                         .padding(.horizontal, 12)

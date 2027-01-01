@@ -6,6 +6,8 @@ public enum TransportKey: Equatable, Sendable {
     case stepBack, stepForward
     case gopBack, gopForward
     case jumpStart, jumpEnd
+    case jumpBackMinute, jumpForwardMinute
+    case pageBack, pageForward
 }
 
 public enum TransportCommand: Equatable, Sendable {
@@ -169,6 +171,18 @@ public struct PlaybackClock: Equatable, Sendable {
             let end = duration > 0 ? duration : 0
             time = end
             return .seek(end)
+        case .jumpBackMinute:
+            let target = TimelineJump.target(current: time, offset: -60, duration: duration)
+            return seek(to: target)
+        case .jumpForwardMinute:
+            let target = TimelineJump.target(current: time, offset: 60, duration: duration)
+            return seek(to: target)
+        case .pageBack:
+            let target = TimelineJump.target(current: time, offset: -10, duration: duration)
+            return seek(to: target)
+        case .pageForward:
+            let target = TimelineJump.target(current: time, offset: 10, duration: duration)
+            return seek(to: target)
         }
     }
 
@@ -207,9 +221,29 @@ public enum ArrowKeys {
         case 124: return .stepForward
         case 125: return .gopForward
         case 126: return .gopBack
-        case 115: return .jumpStart
-        case 119: return .jumpEnd
+            case 115: return .jumpBackMinute
+            case 119: return .jumpForwardMinute
+            case 116: return .pageBack
+            case 121: return .pageForward
         default: return nil
+        }
+    }
+
+    public enum TimelineJump {
+        public static func target(
+            current: TimeInterval,
+            offset: TimeInterval,
+            duration: TimeInterval
+        ) -> TimeInterval {
+            let upper = max(duration, 0)
+            let next = current + offset
+            return min(max(next, 0), upper)
+        }
+    }
+
+    public enum SegmentSelection {
+        public static func marks(row: TimelineSegmentRow) -> SelectionMarks {
+            SelectionMarks(inMark: row.timelineStart, outMark: row.timelineEnd)
         }
     }
 }

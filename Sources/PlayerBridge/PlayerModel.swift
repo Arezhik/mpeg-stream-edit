@@ -25,6 +25,7 @@ public final class PlayerModel {
     public private(set) var inMark: TimeInterval?
     public private(set) var outMark: TimeInterval?
     public private(set) var markNote: String?
+    public var showGoToTimeSheet = false
     /// Incremented by Export…. The screen presents the sheet. This does not start ffmpeg.
     public private(set) var exportRequest = 0
     public var volume: Double = 1 {
@@ -308,6 +309,18 @@ public final class PlayerModel {
         case .gopBack:
             stepGOP(forward: false)
             return
+        case .jumpBackMinute:
+            jumpTimeline(offset: -60)
+            return
+        case .jumpForwardMinute:
+            jumpTimeline(offset: 60)
+            return
+        case .pageBack:
+            jumpTimeline(offset: -10)
+            return
+        case .pageForward:
+            jumpTimeline(offset: 10)
+            return
         default:
             break
         }
@@ -446,6 +459,35 @@ public final class PlayerModel {
     public func goToMark(_ edge: MarkJumpEdge) {
         guard let target = MarkJumpTarget.time(edge: edge, inMark: inMark, outMark: outMark) else { return }
         seek(timeline: target, pausing: true)
+    }
+
+    public func jumpTimeline(offset: TimeInterval) {
+        guard phase == .ready || phase == .loading, duration > 0 else { return }
+        let wasPlaying = shuttleRate != 0
+        var target = TimelineJump.target(current: time, offset: offset, duration: duration)
+        if !wasPlaying {
+            target = keyframeTimes.reversed().first(where: { $0 <= target + 0.000_5 }) ?? target
+        }
+        seek(timeline: target, pausing: !wasPlaying)
+    }
+
+    public func jumpToTime(_ timelineTime: TimeInterval) {
+        guard phase == .ready || phase == .loading else { return }
+        let target = TimelineJump.target(current: 0, offset: timelineTime, duration: duration)
+        seek(timeline: target, pausing: shuttleRate == 0)
+    }
+
+    public func goToPreviousKeyframe() {
+        guard phase == .ready || phase == .loading else { return }
+        let target = GOPStep.previous(before: time, keyframes: keyframeTimes) ?? 0
+        seek(timeline: target, pausing: true)
+    }
+
+    public func selectSegment(_ row: TimelineSegmentRow) {
+        let marks = SegmentSelection.marks(row: row)
+        inMark = marks.inMark
+        outMark = marks.outMark
+        markNote = nil
     }
 
     public func cancelSelection() {

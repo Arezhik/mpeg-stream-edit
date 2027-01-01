@@ -31,6 +31,22 @@ final class MediaCoreTests: XCTestCase {
         XCTAssertEqual(rows[1].timelineStart, 3)
         XCTAssertEqual(rows[1].sourceIn, 7)
         XCTAssertEqual(rows[1].sourceOut, 10)
+
+        timeline.remove(from: 0, to: 2)
+        XCTAssertEqual(timeline.segmentRows.count, 1)
+        XCTAssertEqual(timeline.segmentRows[0].timelineStart, 0)
+        XCTAssertEqual(timeline.segmentRows[0].timelineEnd, 1)
+        XCTAssertEqual(timeline.segmentRows[0].sourceIn, 7)
+        XCTAssertEqual(timeline.segmentRows[0].sourceOut, 10)
+    }
+
+    func testTimecodeParserAcceptsSupportedFormatsAndRejectsInvalidInput() {
+        XCTAssertEqual(TimecodeParser.seconds("01:01:01:15", fps: 30), 3661.5)
+        XCTAssertEqual(TimecodeParser.seconds("01:01:01.500", fps: 30), 3661.5)
+        XCTAssertEqual(TimecodeParser.seconds("05:12", fps: 30), 312)
+        XCTAssertNil(TimecodeParser.seconds("1:2", fps: 30))
+        XCTAssertNil(TimecodeParser.seconds("12:99", fps: 30))
+        XCTAssertNil(TimecodeParser.seconds("", fps: 30))
     }
 
     private func containsSequence(_ args: [String], _ sequence: [String]) -> Bool {

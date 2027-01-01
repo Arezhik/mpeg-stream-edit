@@ -37,8 +37,10 @@ final class ArrowKeyTests: XCTestCase {
         XCTAssertEqual(ArrowKeys.transport(125), .gopForward)
         XCTAssertEqual(ArrowKeys.transport(123), .stepBack)
         XCTAssertEqual(ArrowKeys.transport(124), .stepForward)
-        XCTAssertEqual(ArrowKeys.transport(115), .jumpStart)
-        XCTAssertEqual(ArrowKeys.transport(119), .jumpEnd)
+        XCTAssertEqual(ArrowKeys.transport(115), .jumpBackMinute)
+        XCTAssertEqual(ArrowKeys.transport(119), .jumpForwardMinute)
+        XCTAssertEqual(ArrowKeys.transport(116), .pageBack)
+        XCTAssertEqual(ArrowKeys.transport(121), .pageForward)
         XCTAssertNil(ArrowKeys.transport(49))
     }
 }
