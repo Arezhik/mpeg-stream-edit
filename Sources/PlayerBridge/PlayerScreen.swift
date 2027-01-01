@@ -574,6 +574,11 @@ private final class KeyTarget: @unchecked Sendable {
             case 124: return repeated ? nil : .goToMark(.markOut)
             default: break
             }
+            switch characters {
+            case "j": return repeated ? nil : .transport(.slowBackward)
+            case "l": return repeated ? nil : .transport(.slowForward)
+            default: break
+            }
         }
         if option, characters == "k" {
             return repeated ? nil : .repeatSelection

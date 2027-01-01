@@ -2,6 +2,7 @@ import Foundation
 
 public enum TransportKey: Equatable, Sendable {
     case j, k, l, space
+    case slowBackward, slowForward
     case stepBack, stepForward
     case gopBack, gopForward
     case jumpStart, jumpEnd
@@ -114,6 +115,20 @@ public struct PlaybackClock: Equatable, Sendable {
         case .k:
             rate = 0
             return .pause
+        case .slowForward:
+            if rate > 0.5 {
+                rate = rate / 2
+            } else {
+                rate = 0.5
+            }
+            return .play(rate: rate)
+        case .slowBackward:
+            if rate < -0.5 {
+                rate = rate / 2
+            } else {
+                rate = -0.5
+            }
+            return .play(rate: rate)
         case .l:
             if rate > 0 {
                 rate = min(8, rate * 2)
