@@ -94,6 +94,28 @@ final class TransportTests: XCTestCase {
         XCTAssertEqual(clock.handle(.l), .play(rate: 8))
     }
 
+    func testOptionJAndLSelectSlowMotionShuttle() {
+        var clock = PlaybackClock()
+        XCTAssertEqual(clock.handle(.slowForward), .play(rate: 0.5))
+        XCTAssertEqual(clock.rate, 0.5)
+        XCTAssertEqual(clock.handle(.slowBackward), .play(rate: -0.5))
+        XCTAssertEqual(clock.rate, -0.5)
+    }
+
+    func testRepeatedSlowMotionHalvesDownToHalfSpeed() {
+        var clock = PlaybackClock(rate: 4)
+        XCTAssertEqual(clock.handle(.slowForward), .play(rate: 2))
+        XCTAssertEqual(clock.handle(.slowForward), .play(rate: 1))
+        XCTAssertEqual(clock.handle(.slowForward), .play(rate: 0.5))
+        XCTAssertEqual(clock.handle(.slowForward), .play(rate: 0.5))
+
+        clock.rate = -4
+        XCTAssertEqual(clock.handle(.slowBackward), .play(rate: -2))
+        XCTAssertEqual(clock.handle(.slowBackward), .play(rate: -1))
+        XCTAssertEqual(clock.handle(.slowBackward), .play(rate: -0.5))
+        XCTAssertEqual(clock.handle(.slowBackward), .play(rate: -0.5))
+    }
+
     /// Was `testJFromForwardRestartsAtReverse1x`: J at 4x used to flip to -1x.
     /// Opposite direction now halves until it crosses 1x.
     func testJFromForwardHalvesBeforeReverse() {

@@ -38,10 +38,10 @@ struct TimelineScrubber: View {
                     }
                 }
                 if let inMark {
-                    context.fill(flag(at: xPosition(inMark, span: span, width: size.width), leading: true, height: size.height), with: .color(Self.selection))
+                    context.fill(markLine(at: xPosition(inMark, span: span, width: size.width), height: size.height), with: .color(Self.selection))
                 }
                 if let outMark {
-                    context.fill(flag(at: xPosition(outMark, span: span, width: size.width), leading: false, height: size.height), with: .color(Self.selection))
+                    context.fill(markLine(at: xPosition(outMark, span: span, width: size.width), height: size.height), with: .color(Self.selection))
                 }
                 if span > 0 {
                     let head = xPosition(playhead, span: span, width: size.width)
@@ -113,22 +113,15 @@ struct TimelineScrubber: View {
         return 12 + CGFloat(min(max(time, 0), span) / span) * track
     }
 
-    private func flag(at x: CGFloat, leading: Bool, height: CGFloat) -> Path {
-        let y0 = 5.0
-        let y1 = height - 5
-        let mid = height / 2
-        var path = Path()
-        if leading {
-            path.move(to: CGPoint(x: x, y: y0))
-            path.addLine(to: CGPoint(x: x, y: y1))
-            path.addLine(to: CGPoint(x: x + 8, y: mid))
-        } else {
-            path.move(to: CGPoint(x: x, y: y0))
-            path.addLine(to: CGPoint(x: x, y: y1))
-            path.addLine(to: CGPoint(x: x - 8, y: mid))
-        }
-        path.closeSubpath()
-        return path
+    private func markLine(at x: CGFloat, height: CGFloat) -> Path {
+        let y0 = TimelineMarkStyle.verticalInset
+        let y1 = height - TimelineMarkStyle.verticalInset
+        return Path(CGRect(
+            x: x - TimelineMarkStyle.lineWidth / 2,
+            y: y0,
+            width: TimelineMarkStyle.lineWidth,
+            height: y1 - y0
+        ))
     }
 
     private static let selection = Color(red: 0.93, green: 0.62, blue: 0.16)
