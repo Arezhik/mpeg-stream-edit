@@ -5,6 +5,7 @@ public enum EditAction: Equatable, Sendable {
     case markOut
     case cut
     case trim
+    case revertAll
 }
 
 /// Edit state captured before a Mark In, Mark Out, Cut, or later Trim.
@@ -43,20 +44,25 @@ public struct EditRestoration: Equatable, Sendable {
     }
 }
 
-/// One undo slot. A new successful edit replaces it. There is no redo.
+/// A bounded edit stack with redo support.
 public struct EditHistory: Equatable, Sendable {
-    public static let limit = 1
+    public static let limit = 10
 
-    private var slot: Slot?
+    private var undoStack: [Slot] = []
+    private var redoStack: [Slot] = []
 
     public init() {}
 
     public var canUndo: Bool {
-        slot != nil
+        !undoStack.isEmpty
+    }
+
+    public var canRedo: Bool {
+        !redoStack.isEmpty
     }
 
     public var undoMenuTitle: String {
-        switch slot?.action {
+        switch undoStack.last?.action {
         case .markIn:
             "Undo Mark In"
         case .markOut:
@@ -65,14 +71,33 @@ public struct EditHistory: Equatable, Sendable {
             "Undo Cut"
         case .trim:
             "Undo Trim"
+        case .revertAll:
+            "Undo Revert All Changes"
         case nil:
             "Undo"
         }
     }
 
+    public var redoMenuTitle: String {
+        switch redoStack.last?.action {
+        case .markIn:
+            "Redo Mark In"
+        case .markOut:
+            "Redo Mark Out"
+        case .cut:
+            "Redo Cut"
+        case .trim:
+            "Redo Trim"
+        case .revertAll:
+            "Redo Revert All Changes"
+        case nil:
+            "Redo"
+        }
+    }
+
     /// Cut and Trim pause and seek back to the saved playhead. Marks do not.
     public var seeksPlayhead: Bool {
-        guard let action = slot?.action else { return false }
+        guard let action = undoStack.last?.action else { return false }
         return Self.seeksPlayhead(action)
     }
 
@@ -80,35 +105,54 @@ public struct EditHistory: Equatable, Sendable {
     @discardableResult
     public mutating func record(action: EditAction, before: EditState, after: EditState) -> Bool {
         guard Self.replacesSlot(action: action, before: before, after: after) else { return false }
-        slot = Slot(action: action, state: before)
+        undoStack.append(Slot(action: action, before: before, after: after))
+        if undoStack.count > Self.limit {
+            undoStack.removeFirst(undoStack.count - Self.limit)
+        }
+        redoStack.removeAll()
         return true
     }
 
-    /// Returns the saved state and empties the slot. A second call does nothing.
+    /// Returns the state to restore and moves the edit onto the redo stack.
     public mutating func undo() -> EditRestoration? {
-        guard let slot else { return nil }
-        self.slot = nil
+        guard let slot = undoStack.popLast() else { return nil }
+        redoStack.append(slot)
         return EditRestoration(
             action: slot.action,
-            state: slot.state,
+            state: slot.before,
+            seeksPlayhead: Self.seeksPlayhead(slot.action)
+        )
+    }
+
+    /// Reapplies the most recently undone edit.
+    public mutating func redo() -> EditRestoration? {
+        guard let slot = redoStack.popLast() else { return nil }
+        undoStack.append(slot)
+        return EditRestoration(
+            action: slot.action,
+            state: slot.after,
             seeksPlayhead: Self.seeksPlayhead(slot.action)
         )
     }
 
     public mutating func clear() {
-        slot = nil
+        undoStack.removeAll()
+        redoStack.removeAll()
     }
 
     /// A marker drag is not an undo step. If it moved a mark, drop the slot so undo cannot throw the drag away.
     public mutating func invalidateMarksIfChanged(from previous: MarkPair, to current: MarkPair) {
         if previous != current {
-            slot = nil
+            undoStack.removeAll()
+            redoStack.removeAll()
         }
     }
 
     private static func seeksPlayhead(_ action: EditAction) -> Bool {
         switch action {
         case .cut, .trim:
+            true
+        case .revertAll:
             true
         case .markIn, .markOut:
             false
@@ -122,11 +166,14 @@ public struct EditHistory: Equatable, Sendable {
         case .cut, .trim:
             guard before.marks.inMark != nil, before.marks.outMark != nil else { return false }
             return before.timeline != after.timeline
+        case .revertAll:
+            return before.timeline != after.timeline
         }
     }
 
     private struct Slot: Equatable, Sendable {
         var action: EditAction
-        var state: EditState
+        var before: EditState
+        var after: EditState
     }
 }

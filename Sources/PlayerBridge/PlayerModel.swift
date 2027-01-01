@@ -62,6 +62,7 @@ public final class PlayerModel {
     private var keyframeCache = KeyframeTimelineCache()
     private var sawFrame = false
     private var timeline = ProjectTimeline()
+    private var originalTimeline = ProjectTimeline()
     private var timelineEdited = false
     /// One slot: the edit before the last successful Mark In, Mark Out, or Cut.
     private var editHistory = EditHistory()
@@ -175,13 +176,25 @@ public final class PlayerModel {
         )
     }
 
-    /// False when the one undo slot is empty. The Edit menu reads `undoMenuTitle`.
+    /// False when the undo stack is empty. The Edit menu reads `undoMenuTitle`.
     public var canUndo: Bool {
         editHistory.canUndo
     }
 
+    public var canRedo: Bool {
+        editHistory.canRedo
+    }
+
+    public var canRevertAll: Bool {
+        timelineEdited
+    }
+
     public var undoMenuTitle: String {
         editHistory.undoMenuTitle
+    }
+
+    public var redoMenuTitle: String {
+        editHistory.redoMenuTitle
     }
 
     public var captionsToggleEnabled: Bool {
@@ -222,6 +235,7 @@ public final class PlayerModel {
         mpvFrameRate = 0
         lockedProbeDuration = false
         timelineEdited = false
+        originalTimeline = ProjectTimeline()
         asset = nil
         resetCaptionPresence()
         inMark = nil
@@ -541,6 +555,45 @@ public final class PlayerModel {
             outMark = restored.state.marks.outMark
             markNote = restored.state.markNote
         }
+    }
+
+    public func redo() {
+        guard let restored = editHistory.redo() else { return }
+        if restored.seeksPlayhead {
+            timeline = restored.state.timeline
+            timelineEdited = restored.state.timelineEdited
+            inMark = restored.state.marks.inMark
+            outMark = restored.state.marks.outMark
+            markNote = restored.state.markNote
+            duration = timeline.duration
+            clock.duration = duration
+            cancelGOPFill(purge: true, reason: "redo")
+            if duration > 0 {
+                seek(timeline: restored.state.playhead, pausing: true)
+            } else {
+                time = 0
+                clock.time = 0
+                engine.perform(.pause)
+            }
+        } else {
+            inMark = restored.state.marks.inMark
+            outMark = restored.state.marks.outMark
+            markNote = restored.state.markNote
+        }
+    }
+
+    public func revertAllChanges() {
+        guard !originalTimeline.segments.isEmpty else { return }
+        let before = currentEditState()
+        let after = EditState(
+            marks: MarkPair(inMark: nil, outMark: nil),
+            markNote: nil,
+            timeline: originalTimeline,
+            timelineEdited: false,
+            playhead: 0
+        )
+        guard editHistory.record(action: .revertAll, before: before, after: after) else { return }
+        restoreTimelineEdit(after)
     }
 
     public func toggleFullscreen() {
@@ -882,6 +935,7 @@ public final class PlayerModel {
             return
         }
         timeline = ProjectTimeline.whole(url: openedURL, duration: seconds)
+        originalTimeline = timeline
         activeSegmentID = timeline.segments.first?.id
         duration = timeline.duration
         clock.duration = duration

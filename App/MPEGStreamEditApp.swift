@@ -21,6 +21,10 @@ struct MPEGStreamEditApp: App {
                     .keyboardShortcut("z", modifiers: [.command])
                     .disabled(!model.canUndo)
                     .accessibilityIdentifier("mpegStreamEdit.menu.undo")
+                Button(model.redoMenuTitle) { model.redo() }
+                    .keyboardShortcut("z", modifiers: [.command, .shift])
+                    .disabled(!model.canRedo)
+                    .accessibilityIdentifier("mpegStreamEdit.menu.redo")
             }
             CommandGroup(replacing: .newItem) {
                 Button("Open…") { model.openPanel() }
@@ -65,6 +69,9 @@ struct MPEGStreamEditApp: App {
                     .keyboardShortcut("k", modifiers: [.option])
                     .disabled(model.inMark == nil || model.outMark == nil)
                     .accessibilityIdentifier("mpegStreamEdit.menu.repeatSelection")
+                Button("Revert All Changes") { model.revertAllChanges() }
+                    .disabled(!model.canRevertAll)
+                    .accessibilityIdentifier("mpegStreamEdit.menu.revertAll")
                 Divider()
                 Button("Previous GOP") { model.stepGOP(forward: false) }
                     .keyboardShortcut(.upArrow, modifiers: [])
