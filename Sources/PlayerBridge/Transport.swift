@@ -14,6 +14,25 @@ public enum TransportCommand: Equatable, Sendable {
     /// Absolute seek that leaves pause and speed alone, so playback can skip a removed span.
     case reposition(TimeInterval)
     case frameStep(Int)
+    case loop(SelectionLoopRange)
+    case clearLoop
+}
+
+public struct SelectionLoopRange: Equatable, Sendable {
+    public let start: TimeInterval
+    public let end: TimeInterval
+
+    public init(start: TimeInterval, end: TimeInterval) {
+        self.start = start
+        self.end = end
+    }
+
+    public static func make(inMark: TimeInterval?, outMark: TimeInterval?) -> SelectionLoopRange? {
+        guard let inMark, let outMark, inMark.isFinite, outMark.isFinite, inMark < outMark else {
+            return nil
+        }
+        return SelectionLoopRange(start: inMark, end: outMark)
+    }
 }
 
 /// J/K/L shuttle. Same direction doubles through 1, 2, 4, 8 and stays at 8.

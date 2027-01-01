@@ -53,6 +53,10 @@ struct MPEGStreamEditApp: App {
                 Button("Mark Out") { model.setOutAtPlayhead() }
                     .disabled(!model.canMark)
                     .accessibilityIdentifier("mpegStreamEdit.menu.markOut")
+                Button("Repeat Selection") { model.toggleRepeatedSelection() }
+                    .keyboardShortcut("k", modifiers: [.option])
+                    .disabled(model.inMark == nil || model.outMark == nil)
+                    .accessibilityIdentifier("mpegStreamEdit.menu.repeatSelection")
                 Divider()
                 Button("Previous GOP") { model.stepGOP(forward: false) }
                     .keyboardShortcut(.upArrow, modifiers: [])

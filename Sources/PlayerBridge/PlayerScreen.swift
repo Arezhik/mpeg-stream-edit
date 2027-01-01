@@ -389,7 +389,7 @@ private final class KeyTarget: @unchecked Sendable {
     }
 
     /// True when this window handled the key and the monitor should swallow it.
-    func consume(keyCode: UInt16, characters: String?, repeated: Bool, command: Bool, windowNumber: Int) -> Bool {
+    func consume(keyCode: UInt16, characters: String?, repeated: Bool, command: Bool, option: Bool, windowNumber: Int) -> Bool {
         let lowered = characters?.lowercased()
         return MainActor.assumeIsolated {
             let playerWindow = self.view?.window
@@ -423,7 +423,7 @@ private final class KeyTarget: @unchecked Sendable {
                 if command { return false }
             }
             guard playerKey,
-                  let action = Self.action(keyCode: keyCode, characters: lowered, repeated: repeated),
+                  let action = Self.action(keyCode: keyCode, characters: lowered, repeated: repeated, option: option),
                   let model = self.model else {
                 return false
             }
@@ -436,8 +436,8 @@ private final class KeyTarget: @unchecked Sendable {
                 model.setInAtPlayhead()
             case .markOut:
                 model.setOutAtPlayhead()
-            case .deleteSelection:
-                model.deleteSelection()
+            case .repeatSelection:
+                model.toggleRepeatedSelection()
             }
             return true
         }
@@ -448,19 +448,13 @@ private final class KeyTarget: @unchecked Sendable {
         case fullscreen
         case markIn
         case markOut
-        case deleteSelection
+        case repeatSelection
     }
 
-    /// Non-command keys. Timeline Cut is not one of them: `CutShortcut.route` is the only cut map.
-    private static func action(keyCode: UInt16, characters: String?, repeated: Bool) -> Action? {
-        if CutShortcut.route(
-            keyCode: keyCode,
-            characters: characters,
-            command: false,
-            focus: .player,
-            canCut: true
-        ) == .timelineCut {
-            return .deleteSelection
+    /// Non-command keys. Timeline Cut is routed separately to preserve text-field Cut behavior.
+    private static func action(keyCode: UInt16, characters: String?, repeated: Bool, option: Bool) -> Action? {
+        if option, characters == "k" {
+            return repeated ? nil : .repeatSelection
         }
         if let key = ArrowKeys.transport(keyCode) {
             return .transport(key)
@@ -508,6 +502,7 @@ private final class KeyMonitor {
                 characters: event.charactersIgnoringModifiers,
                 repeated: event.isARepeat,
                 command: event.modifierFlags.contains(.command),
+                option: event.modifierFlags.contains(.option),
                 windowNumber: event.windowNumber
             )
             return consumed ? nil : event
