@@ -42,6 +42,14 @@ scripts/package-app.sh --min-macos 14.0 --deps-prefix /path/to/arm64_sonoma
 
 After the copy, every bundled binary and dylib is checked. The build stops if any minimum OS is newer than `--min-macos`, or if any `/opt/homebrew` or `/usr/local` install name is left behind.
 
+## Build from GitHub Actions
+
+Open Actions, select **Build app**, and choose **Run workflow**. **Use workflow from** selects the branch. Leave **ref** empty to build that branch, or set it to a pull request head such as `refs/pull/58/head`.
+
+The run uploads `MPEGStreamEdit-<version>-<short SHA>-arm64`. The app is ad-hoc signed and includes libmpv, ffmpeg, and ffprobe. The workflow uses no secrets.
+
+The download is Apple Silicon only and requires macOS 15 or later. Homebrew no longer publishes Intel Mac bottles for mpv or ffmpeg, so the workflow builds arm64 only and does not produce a universal app. A local `scripts/package-app.sh` run still defaults to a minimum OS of 14.0.
+
 ## Working on the code
 
 [AGENTS.md](AGENTS.md) is the rule set. GitHub Copilot reads [.github/copilot-instructions.md](.github/copilot-instructions.md). Behavior changes are test-first ([docs/TDD.md](docs/TDD.md)). Grok Build enforces that from `.grok/hooks/tdd.json` once this folder is trusted. After clone:

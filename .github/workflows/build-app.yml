@@ -1,0 +1,182 @@
+name: Build app
+
+# Manual Apple Silicon Release build. Homebrew no longer publishes Intel
+# bottles for mpv or ffmpeg, so this workflow builds arm64 only.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: >-
+          Optional git ref to build, such as refs/pull/58/head.
+          Leave empty to build the branch selected in Use workflow from.
+        required: false
+        default: ""
+        type: string
+  # Temporary: remove after PR verification
+  push:
+    branches:
+      - ci/issue-59-manual-build
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Apple Silicon Release
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.ref || github.sha }}
+
+      - name: Install XcodeGen, mpv, and ffmpeg
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: brew install xcodegen mpv ffmpeg
+
+      - name: Package, verify, and zip
+        id: artifact
+        run: |
+          set -euo pipefail
+
+          log="$(mktemp)"
+          scripts/package-app.sh \
+            --configuration Release \
+            --sign-identity - \
+            --min-macos 15.0 \
+            --ls-minimum-system-version 15.0 \
+            --xcode-setting ARCHS=arm64 \
+            --xcode-setting ONLY_ACTIVE_ARCH=NO \
+            --xcode-setting CODE_SIGNING_ALLOWED=NO \
+            --xcode-setting CODE_SIGNING_REQUIRED=NO \
+            | tee "$log"
+          packaged="$(tail -n 1 "$log")"
+          rm -f "$log"
+
+          case "$packaged" in
+            *.zip) ;;
+            *)
+              echo "error: packaging did not report a zip path" >&2
+              exit 1
+              ;;
+          esac
+          if [[ ! -f "$packaged" ]]; then
+            echo "error: packaged zip is missing: $packaged" >&2
+            exit 1
+          fi
+
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          ditto -x -k "$packaged" "$work/unpacked"
+          app="$work/unpacked/MPEGStreamEdit.app"
+          if [[ ! -d "$app" ]]; then
+            echo "error: packaged app is missing" >&2
+            exit 1
+          fi
+
+          main="$app/Contents/MacOS/MPEGStreamEdit"
+          libmpv="$app/Contents/Frameworks/libmpv.2.dylib"
+          ffmpeg="$app/Contents/Resources/bin/ffmpeg"
+          ffprobe="$app/Contents/Resources/bin/ffprobe"
+          for bin in "$main" "$libmpv" "$ffmpeg" "$ffprobe"; do
+            if [[ ! -e "$bin" ]]; then
+              echo "error: missing bundled file: $bin" >&2
+              exit 1
+            fi
+            info="$(lipo -info "$bin")"
+            printf '%s\n' "$info"
+            case "$info" in
+              *x86_64*)
+                echo "error: $bin includes x86_64; this artifact is arm64 only" >&2
+                exit 1
+                ;;
+              *arm64*) ;;
+              *)
+                echo "error: $bin is not arm64" >&2
+                exit 1
+                ;;
+            esac
+          done
+
+          min_system="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$app/Contents/Info.plist")"
+          if [[ "$min_system" != "15.0" ]]; then
+            echo "error: LSMinimumSystemVersion is '$min_system', expected 15.0" >&2
+            exit 1
+          fi
+
+          version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")"
+          short_sha="$(git rev-parse --short HEAD)"
+          case "$version" in
+            ""|*[!0-9A-Za-z._-]*)
+              echo "error: unexpected version: $version" >&2
+              exit 1
+              ;;
+          esac
+          case "$short_sha" in
+            ""|*[!0-9a-f]*)
+              echo "error: unexpected commit: $short_sha" >&2
+              exit 1
+              ;;
+          esac
+
+          mkdir -p dist
+          artifact_zip="$PWD/dist/MPEGStreamEdit-${version}-${short_sha}-arm64.zip"
+          rm -f "$artifact_zip"
+          ditto -c -k --keepParent "$app" "$artifact_zip"
+
+          ditto -x -k "$artifact_zip" "$work/extracted"
+          extracted="$work/extracted/MPEGStreamEdit.app"
+          if [[ ! -d "$extracted" ]]; then
+            echo "error: rezipped app is missing" >&2
+            exit 1
+          fi
+          codesign --verify --deep --strict "$extracted"
+          "$extracted/Contents/Resources/bin/ffmpeg" -version
+          "$extracted/Contents/Resources/bin/ffprobe" -version
+
+          clang -x c -o "$work/loadmpv" - <<'EOF'
+          #include <dlfcn.h>
+          #include <stdio.h>
+          int main(int argc, char **argv) {
+            void *handle;
+            if (argc != 2) {
+              fprintf(stderr, "usage: loadmpv <dylib>\n");
+              return 2;
+            }
+            handle = dlopen(argv[1], RTLD_NOW);
+            if (handle == NULL) {
+              fprintf(stderr, "dlopen failed: %s\n", dlerror());
+              return 1;
+            }
+            dlclose(handle);
+            return 0;
+          }
+          EOF
+          "$work/loadmpv" "$extracted/Contents/Frameworks/libmpv.2.dylib"
+          echo "libmpv loaded"
+
+          name="MPEGStreamEdit-${version}-${short_sha}-arm64"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "path=$artifact_zip" >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### Apple Silicon build"
+            echo
+            echo "This download is Apple Silicon only and requires macOS 15 or later."
+            echo "Homebrew no longer publishes Intel Mac bottles for mpv and ffmpeg, so this workflow builds arm64 only."
+            echo
+            echo "Artifact: \`$name\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload app
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.artifact.outputs.name }}
+          path: ${{ steps.artifact.outputs.path }}
+          if-no-files-found: error
