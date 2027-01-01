@@ -381,9 +381,9 @@ private final class KeyTarget: @unchecked Sendable {
     }
 
     /// True when this window handled the key and the monitor should swallow it.
-    func consume(keyCode: UInt16, characters: String?, repeated: Bool, command: Bool, windowNumber: Int) -> Bool {
+    func consume(keyCode: UInt16, characters: String?, repeated: Bool, command: Bool, option: Bool, windowNumber: Int) -> Bool {
         if command { return false }
-        guard let action = Self.action(keyCode: keyCode, characters: characters?.lowercased(), repeated: repeated) else {
+        guard let action = Self.action(keyCode: keyCode, characters: characters?.lowercased(), repeated: repeated, option: option) else {
             return false
         }
         return MainActor.assumeIsolated {
@@ -402,6 +402,8 @@ private final class KeyTarget: @unchecked Sendable {
                 model.setOutAtPlayhead()
             case .deleteSelection:
                 model.deleteSelection()
+            case .repeatSelection:
+                model.toggleRepeatedSelection()
             }
             return true
         }
@@ -413,9 +415,13 @@ private final class KeyTarget: @unchecked Sendable {
         case markIn
         case markOut
         case deleteSelection
+        case repeatSelection
     }
 
-    private static func action(keyCode: UInt16, characters: String?, repeated: Bool) -> Action? {
+    private static func action(keyCode: UInt16, characters: String?, repeated: Bool, option: Bool) -> Action? {
+        if option, characters == "k" {
+            return repeated ? nil : .repeatSelection
+        }
         if let key = ArrowKeys.transport(keyCode) {
             return .transport(key)
         }
@@ -455,6 +461,7 @@ private final class KeyMonitor {
                 characters: event.charactersIgnoringModifiers,
                 repeated: event.isARepeat,
                 command: event.modifierFlags.contains(.command),
+                option: event.modifierFlags.contains(.option),
                 windowNumber: event.windowNumber
             )
             return consumed ? nil : event

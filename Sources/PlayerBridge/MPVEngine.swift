@@ -174,6 +174,26 @@ public final class MPVEngine: @unchecked Sendable {
                 }
                 self.logProperties(ctx, "frameStep(\(frames)) after-call")
                 self.schedulePropertyShots("frameStep(\(frames))")
+            case .loop(let range):
+                let start = Self.timestamp(range.start)
+                let end = Self.timestamp(range.end)
+                let startRC = mpv_shim_set_string(ctx, "ab-loop-a", start)
+                let endRC = mpv_shim_set_string(ctx, "ab-loop-b", end)
+                let dirRC = mpv_shim_set_string(ctx, "play-dir", "forward")
+                let speedRC = mpv_shim_set_double(ctx, "speed", 1)
+                NavDiagnostics.shared.log("mpv-set", "loop ab-loop-a=\(start) rc=\(startRC)")
+                NavDiagnostics.shared.log("mpv-set", "loop ab-loop-b=\(end) rc=\(endRC)")
+                NavDiagnostics.shared.log("mpv-set", "loop play-dir=forward rc=\(dirRC)")
+                NavDiagnostics.shared.log("mpv-set", "loop speed=1 rc=\(speedRC)")
+                let seekRC = mpv_shim_command(ctx, "seek", start, "absolute+exact", nil)
+                let playRC = mpv_shim_set_flag(ctx, "pause", 0)
+                NavDiagnostics.shared.log("mpv-cmd", "loop seek \(start) absolute+exact rc=\(seekRC)")
+                NavDiagnostics.shared.log("mpv-set", "loop pause=0 rc=\(playRC)")
+            case .clearLoop:
+                let startRC = mpv_shim_set_string(ctx, "ab-loop-a", "no")
+                let endRC = mpv_shim_set_string(ctx, "ab-loop-b", "no")
+                NavDiagnostics.shared.log("mpv-set", "clearLoop ab-loop-a=no rc=\(startRC)")
+                NavDiagnostics.shared.log("mpv-set", "clearLoop ab-loop-b=no rc=\(endRC)")
             }
         }
     }
@@ -651,6 +671,10 @@ public final class MPVEngine: @unchecked Sendable {
             return "reposition(\(timestamp(time)))"
         case .frameStep(let frames):
             return "frameStep(\(frames))"
+        case .loop(let range):
+            return "loop(\(timestamp(range.start)),\(timestamp(range.end)))"
+        case .clearLoop:
+            return "clearLoop"
         }
     }
 
