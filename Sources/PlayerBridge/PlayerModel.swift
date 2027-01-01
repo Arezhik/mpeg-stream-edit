@@ -58,6 +58,10 @@ public final class PlayerModel {
         keyframeCache.times(sourceURL: openedURL, keyframes: asset?.keyframes ?? [], timeline: timeline)
     }
 
+    public var timecodeBreaks: [TimecodeBreak] {
+        asset?.timecodeBreaks ?? []
+    }
+
     public var editSegmentRows: [TimelineSegmentRow] {
         timeline.segmentRows
     }

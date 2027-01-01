@@ -45,6 +45,7 @@ public struct PlayerScreen: View {
             video
             TimelineScrubber(model: model)
             editSegmentList
+            timecodeBreakList
             editStrip
             transport
         }
@@ -150,6 +151,44 @@ public struct PlayerScreen: View {
             }
         }
         .padding(24)
+    }
+
+    private var timecodeBreakList: some View {
+        Group {
+            if !model.timecodeBreaks.isEmpty {
+                VStack(spacing: 4) {
+                    HStack {
+                        Text("Timecode Breaks")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text("\(model.timecodeBreaks.count)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(model.timecodeBreaks) { breakItem in
+                                Button {
+                                    model.seek(to: breakItem.previousPTS)
+                                } label: {
+                                    Text(TimecodeFormat.string(seconds: breakItem.previousPTS, fps: model.fps))
+                                        .font(.system(.caption, design: .monospaced))
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 4)
+                                }
+                                .buttonStyle(.bordered)
+                                .help("PTS \(breakItem.previousPTS) jumps to \(breakItem.nextPTS)")
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Color(nsColor: .controlBackgroundColor))
+                .overlay(alignment: .top) { Divider() }
+            }
+        }
     }
 
     private var editSegmentList: some View {
