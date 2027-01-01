@@ -2,6 +2,67 @@ import XCTest
 @testable import PlayerBridge
 
 final class TransportTests: XCTestCase {
+    func testMarkJumpTargetUsesTheRequestedMark() {
+        XCTAssertEqual(MarkJumpTarget.time(edge: .markIn, inMark: 2, outMark: 7), 2)
+        XCTAssertEqual(MarkJumpTarget.time(edge: .markOut, inMark: 2, outMark: 7), 7)
+        XCTAssertNil(MarkJumpTarget.time(edge: .markIn, inMark: nil, outMark: 7))
+        XCTAssertNil(MarkJumpTarget.time(edge: .markOut, inMark: 2, outMark: nil))
+    }
+
+    func testSelectionControlCancelsBothMarks() {
+        let marks = SelectionControl.cancel(inMark: 2, outMark: 5)
+        XCTAssertNil(marks.inMark)
+        XCTAssertNil(marks.outMark)
+    }
+
+    func testSelectionControlExtendsLeftAndRightFromThePlayhead() {
+        let left = SelectionControl.extend(
+            direction: .backward,
+            at: 5,
+            inMark: nil,
+            outMark: nil,
+            amount: 1,
+            duration: 10
+        )
+        XCTAssertEqual(left.inMark, 4)
+        XCTAssertEqual(left.outMark, 5)
+
+        let right = SelectionControl.extend(
+            direction: .forward,
+            at: 5,
+            inMark: nil,
+            outMark: nil,
+            amount: 1,
+            duration: 10
+        )
+        XCTAssertEqual(right.inMark, 5)
+        XCTAssertEqual(right.outMark, 6)
+    }
+
+    func testSelectionControlExtendsExistingMarksAndClampsToDuration() {
+        let left = SelectionControl.extend(
+            direction: .backward,
+            at: 5,
+            inMark: 2,
+            outMark: 6,
+            amount: 1,
+            duration: 10
+        )
+        XCTAssertEqual(left.inMark, 1)
+        XCTAssertEqual(left.outMark, 6)
+
+        let right = SelectionControl.extend(
+            direction: .forward,
+            at: 5,
+            inMark: 2,
+            outMark: 9,
+            amount: 3,
+            duration: 10
+        )
+        XCTAssertEqual(right.inMark, 2)
+        XCTAssertEqual(right.outMark, 10)
+    }
+
     func testRepeatedSelectionRangeRequiresDistinctInAndOutMarks() {
         XCTAssertNil(SelectionLoopRange.make(inMark: nil, outMark: 5))
         XCTAssertNil(SelectionLoopRange.make(inMark: 5, outMark: nil))

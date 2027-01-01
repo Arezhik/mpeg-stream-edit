@@ -389,7 +389,15 @@ private final class KeyTarget: @unchecked Sendable {
     }
 
     /// True when this window handled the key and the monitor should swallow it.
-    func consume(keyCode: UInt16, characters: String?, repeated: Bool, command: Bool, option: Bool, windowNumber: Int) -> Bool {
+    func consume(
+        keyCode: UInt16,
+        characters: String?,
+        repeated: Bool,
+        command: Bool,
+        option: Bool,
+        shift: Bool,
+        windowNumber: Int
+    ) -> Bool {
         let lowered = characters?.lowercased()
         return MainActor.assumeIsolated {
             let playerWindow = self.view?.window
@@ -422,8 +430,14 @@ private final class KeyTarget: @unchecked Sendable {
             case .pass:
                 if command { return false }
             }
-            guard playerKey,
-                  let action = Self.action(keyCode: keyCode, characters: lowered, repeated: repeated, option: option),
+            guard playerKey, focus != .editableText,
+                  let action = Self.action(
+                    keyCode: keyCode,
+                    characters: lowered,
+                    repeated: repeated,
+                    option: option,
+                    shift: shift
+                  ),
                   let model = self.model else {
                 return false
             }
@@ -436,6 +450,12 @@ private final class KeyTarget: @unchecked Sendable {
                 model.setInAtPlayhead()
             case .markOut:
                 model.setOutAtPlayhead()
+            case .goToMark(let edge):
+                model.goToMark(edge)
+            case .cancelSelection:
+                model.cancelSelection()
+            case .extendSelection(let direction):
+                model.extendSelection(direction: direction)
             case .repeatSelection:
                 model.toggleRepeatedSelection()
             }
@@ -448,13 +468,37 @@ private final class KeyTarget: @unchecked Sendable {
         case fullscreen
         case markIn
         case markOut
+        case goToMark(MarkJumpEdge)
+        case cancelSelection
+        case extendSelection(SelectionDirection)
         case repeatSelection
     }
 
-    /// Non-command keys. Timeline Cut is routed separately to preserve text-field Cut behavior.
-    private static func action(keyCode: UInt16, characters: String?, repeated: Bool, option: Bool) -> Action? {
+    private static func action(
+        keyCode: UInt16,
+        characters: String?,
+        repeated: Bool,
+        option: Bool,
+        shift: Bool
+    ) -> Action? {
+        if option {
+            switch keyCode {
+            case 123: return repeated ? nil : .goToMark(.markIn)
+            case 124: return repeated ? nil : .goToMark(.markOut)
+            default: break
+            }
+        }
         if option, characters == "k" {
             return repeated ? nil : .repeatSelection
+        }
+        if shift {
+            switch keyCode {
+            case 123: return .extendSelection(.backward)
+            case 124: return .extendSelection(.forward)
+            case 125: return .extendSelection(.forward)
+            case 126: return .extendSelection(.backward)
+            default: break
+            }
         }
         if let key = ArrowKeys.transport(keyCode) {
             return .transport(key)
@@ -463,6 +507,7 @@ private final class KeyTarget: @unchecked Sendable {
         case 49: return repeated ? nil : .transport(.space)
         case CutShortcut.deleteKeyCode, CutShortcut.forwardDeleteKeyCode:
             return nil
+        case 7: return repeated ? nil : .cancelSelection
         default: break
         }
         switch characters {
@@ -503,6 +548,7 @@ private final class KeyMonitor {
                 repeated: event.isARepeat,
                 command: event.modifierFlags.contains(.command),
                 option: event.modifierFlags.contains(.option),
+                shift: event.modifierFlags.contains(.shift),
                 windowNumber: event.windowNumber
             )
             return consumed ? nil : event

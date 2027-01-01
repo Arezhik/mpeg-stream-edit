@@ -11,6 +11,7 @@ Fixes #
 - Failing assertion before the fix:
 - Command: `swift test -Xswiftc -strict-concurrency=complete -Xswiftc -warnings-as-errors`
 - `scripts/check-tdd-tests.sh`:
+- Navigation PR: `NavDiagnosticTests` and relevant navigation tests pass, or this PR does not change seeking/stepping/shuttle/demuxer behavior.
 
 ## Mac still has to check
 

@@ -413,6 +413,32 @@ public final class PlayerModel {
         place(.markOut, at: time)
     }
 
+    public func goToMark(_ edge: MarkJumpEdge) {
+        guard let target = MarkJumpTarget.time(edge: edge, inMark: inMark, outMark: outMark) else { return }
+        seek(timeline: target, pausing: true)
+    }
+
+    public func cancelSelection() {
+        let cleared = SelectionControl.cancel(inMark: inMark, outMark: outMark)
+        inMark = cleared.inMark
+        outMark = cleared.outMark
+        markNote = nil
+    }
+
+    public func extendSelection(direction: SelectionDirection, amount: TimeInterval = 1) {
+        let marks = SelectionControl.extend(
+            direction: direction,
+            at: time,
+            inMark: inMark,
+            outMark: outMark,
+            amount: amount,
+            duration: duration
+        )
+        inMark = marks.inMark
+        outMark = marks.outMark
+        markNote = nil
+    }
+
     public func toggleRepeatedSelection() {
         guard phase == .ready || phase == .loading else { return }
         if repeatedSelectionActive {

@@ -18,3 +18,5 @@ Use a short MPEG-2 or TS you already have (the TiVo recording is the usual one).
 | Batch on a folder writes `name.cut.ext` beside each file and does not overwrite the source. | |
 
 PlayerBridge clock tests can pass while the picture still sticks. If Left, Up, or Down is in the PR, watch the picture, not only the timecode.
+
+For seek, frame-step, GOP-step, or shuttle PRs, also run `NavDiagnosticTests` and the relevant navigation tests, and attach or summarize runtime evidence for `time-pos`, `demuxer-start-time`, mpv log prefixes, and render/update flags. Do not describe a playback issue as fixed until the Mac view confirms the picture.
