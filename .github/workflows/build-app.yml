@@ -34,6 +34,64 @@ jobs:
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.ref || github.sha }}
 
+      - name: Select Xcode 26 or newer
+        run: |
+          set -euo pipefail
+
+          # macos-15 defaults to Xcode 16.4. That install_name_tool rejects
+          # Homebrew dylibs whose __LINKEDIT segment is not packed the way
+          # 16.4 expects (libarchive.13.dylib). Pick the newest stable
+          # /Applications/Xcode_<version>.app with major version >= 26.
+          # Stay on macos-15 so the bundled bottles still run on macOS 15.
+          # Count matches instead of ${#lines[@]}. macOS runners use bash 3.2,
+          # and set -u treats an empty array length as an unbound variable.
+          shopt -s nullglob
+          lines=()
+          count=0
+          for app in /Applications/Xcode_*.app; do
+            base="$(basename "$app" .app)"
+            ver="${base#Xcode_}"
+            case "$ver" in
+              *[!0-9.]*|.*|*.|*..*) continue ;;
+            esac
+            major="${ver%%.*}"
+            if (( 10#$major < 26 )); then
+              continue
+            fi
+            IFS='.' read -r p1 p2 p3 p4 _ <<< "$ver"
+            lines+=("$(printf '%d %d %d %d %s' "${p1:-0}" "${p2:-0}" "${p3:-0}" "${p4:-0}" "$app")")
+            count=$((count + 1))
+          done
+
+          if [[ "$count" -eq 0 ]]; then
+            echo "error: no stable Xcode 26 or newer at /Applications/Xcode_<version>.app" >&2
+            echo "macos-15 is required so bundled binaries still support macOS 15; install a stable Xcode 26 or newer on the runner." >&2
+            echo "Installed Xcode apps:" >&2
+            found=0
+            for app in /Applications/Xcode*.app; do
+              echo "  $app" >&2
+              found=1
+            done
+            if [[ "$found" -eq 0 ]]; then
+              echo "  (none)" >&2
+            fi
+            exit 1
+          fi
+
+          best="$(printf '%s\n' "${lines[@]}" | sort -k1,1n -k2,2n -k3,3n -k4,4n -k5 | tail -n 1)"
+          app="${best#* * * * }"
+          developer_dir="$app/Contents/Developer"
+          if [[ ! -d "$developer_dir" ]]; then
+            echo "error: selected Xcode has no Developer directory: $developer_dir" >&2
+            exit 1
+          fi
+
+          echo "DEVELOPER_DIR=$developer_dir" >> "$GITHUB_ENV"
+          export DEVELOPER_DIR="$developer_dir"
+          echo "Selected $app"
+          xcodebuild -version
+          xcrun --find install_name_tool
+
       - name: Install XcodeGen, mpv, and ffmpeg
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
@@ -45,17 +103,57 @@ jobs:
         run: |
           set -euo pipefail
 
+          # refs/pull/*/head still has the original packaging script, which
+          # rejects --ls-minimum-system-version and --xcode-setting. Match the
+          # case labels so this workflow can package either script.
+          legacy=1
+          if grep -q -- '--ls-minimum-system-version)' scripts/package-app.sh \
+            && grep -q -- '--xcode-setting)' scripts/package-app.sh; then
+            legacy=0
+          fi
+
           log="$(mktemp)"
-          scripts/package-app.sh \
-            --configuration Release \
-            --sign-identity - \
-            --min-macos 15.0 \
-            --ls-minimum-system-version 15.0 \
-            --xcode-setting ARCHS=arm64 \
-            --xcode-setting ONLY_ACTIVE_ARCH=NO \
-            --xcode-setting CODE_SIGNING_ALLOWED=NO \
-            --xcode-setting CODE_SIGNING_REQUIRED=NO \
-            | tee "$log"
+          package_cmd=(
+            scripts/package-app.sh
+            --configuration Release
+            --sign-identity -
+            --min-macos 15.0
+          )
+          wrap_dir=""
+          saved_path="$PATH"
+          if [[ "$legacy" == 0 ]]; then
+            package_cmd+=(
+              --ls-minimum-system-version 15.0
+              --xcode-setting ARCHS=arm64
+              --xcode-setting ONLY_ACTIVE_ARCH=NO
+              --xcode-setting CODE_SIGNING_ALLOWED=NO
+              --xcode-setting CODE_SIGNING_REQUIRED=NO
+            )
+          else
+            echo "Checked-out packaging script has no --xcode-setting; wrapping xcodebuild." >&2
+            real_xcodebuild="$(command -v xcodebuild)"
+            if [[ -z "$real_xcodebuild" ]]; then
+              echo "error: xcodebuild not found" >&2
+              exit 1
+            fi
+            wrap_dir="$(mktemp -d)"
+            printf '%s\n' \
+              '#!/bin/bash' \
+              'set -euo pipefail' \
+              'exec "$XCODEBUILD_REAL" "$@" ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO' \
+              > "$wrap_dir/xcodebuild"
+            chmod +x "$wrap_dir/xcodebuild"
+            export XCODEBUILD_REAL="$real_xcodebuild"
+            export PATH="$wrap_dir:$PATH"
+          fi
+
+          "${package_cmd[@]}" | tee "$log"
+          if [[ -n "$wrap_dir" ]]; then
+            export PATH="$saved_path"
+            rm -rf "$wrap_dir"
+            wrap_dir=""
+            unset XCODEBUILD_REAL
+          fi
           packaged="$(tail -n 1 "$log")"
           rm -f "$log"
 
@@ -104,7 +202,40 @@ jobs:
             esac
           done
 
-          min_system="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$app/Contents/Info.plist")"
+          plist="$app/Contents/Info.plist"
+          if /usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$plist" >/dev/null 2>&1; then
+            min_system="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$plist")"
+          else
+            min_system=""
+          fi
+          if [[ "$legacy" == 1 ]]; then
+            if [[ ! -x scripts/check-minos.sh ]]; then
+              echo "error: scripts/check-minos.sh is missing; cannot verify minimum OS" >&2
+              exit 1
+            fi
+            shopt -s nullglob
+            minos_bins=("$app/Contents/MacOS/MPEGStreamEdit")
+            minos_bins+=("$app/Contents/Resources/bin/"*)
+            minos_bins+=("$app/Contents/Frameworks/"*.dylib)
+            shopt -u nullglob
+            scripts/check-minos.sh --max 15.0 "${minos_bins[@]}"
+          fi
+          if [[ "$min_system" != "15.0" ]]; then
+            if [[ "$legacy" != 1 ]]; then
+              echo "error: LSMinimumSystemVersion is '${min_system:-missing}', expected 15.0" >&2
+              exit 1
+            fi
+            echo "Setting LSMinimumSystemVersion to 15.0 and re-signing ad hoc." >&2
+            chmod u+w "$plist"
+            if [[ -n "$min_system" ]]; then
+              /usr/libexec/PlistBuddy -c 'Set :LSMinimumSystemVersion 15.0' "$plist"
+            else
+              /usr/libexec/PlistBuddy -c 'Add :LSMinimumSystemVersion string 15.0' "$plist"
+            fi
+            codesign --force --sign - "$app"
+            codesign --verify --deep --strict "$app"
+            min_system="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$plist")"
+          fi
           if [[ "$min_system" != "15.0" ]]; then
             echo "error: LSMinimumSystemVersion is '$min_system', expected 15.0" >&2
             exit 1
@@ -171,6 +302,10 @@ jobs:
             echo "This download is Apple Silicon only and requires macOS 15 or later."
             echo "Homebrew no longer publishes Intel Mac bottles for mpv and ffmpeg, so this workflow builds arm64 only."
             echo
+            if [[ "$legacy" == 1 ]]; then
+              echo "This ref uses the original packaging script. The workflow forced an arm64 Release build, checked bundled binaries require no macOS newer than 15.0, and ad-hoc signed the app."
+              echo
+            fi
             echo "Artifact: \`$name\`"
           } >> "$GITHUB_STEP_SUMMARY"
 

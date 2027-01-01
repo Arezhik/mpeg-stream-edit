@@ -46,7 +46,7 @@ After the copy, every bundled binary and dylib is checked. The build stops if an
 
 Open Actions, select **Build app**, and choose **Run workflow**. **Use workflow from** selects the branch. Leave **ref** empty to build that branch, or set it to a pull request head such as `refs/pull/58/head`.
 
-The run uploads `MPEGStreamEdit-<version>-<short SHA>-arm64`. The app is ad-hoc signed and includes libmpv, ffmpeg, and ffprobe. The workflow uses no secrets.
+The run uploads `MPEGStreamEdit-<version>-<short SHA>-arm64`. The app is ad-hoc signed and includes libmpv, ffmpeg, and ffprobe. The workflow uses no secrets. A ref whose `scripts/package-app.sh` does not accept `--xcode-setting` is still built Release arm64 with those bundled tools. The workflow checks that the bundled binaries need no macOS newer than 15.0.
 
 The download is Apple Silicon only and requires macOS 15 or later. Homebrew no longer publishes Intel Mac bottles for mpv or ffmpeg, so the workflow builds arm64 only and does not produce a universal app. A local `scripts/package-app.sh` run still defaults to a minimum OS of 14.0.
 
