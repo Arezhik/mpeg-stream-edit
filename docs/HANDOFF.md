@@ -42,13 +42,13 @@ Phase 3, player, is in `Sources/PlayerBridge/`. It was reviewed after Phases 1 a
 - Damage banner: "Broken timestamps. Playback continues." A file that never produces a frame is unsupported.
 - Window is 960×640, minimum 720×480. Transport bar is 44 pt. Black viewport.
 - `PlayerModel` is `@MainActor` and `@Observable`.
-- Keys are swallowed in `PlayerScreen.swift` by `KeyTarget`. J, K, L, Space, arrows, Home, End, and F are transport. I, O, and Delete are the marks.
+- Keys are swallowed in `PlayerScreen.swift` by `KeyTarget`. J, K, L, Space, arrows, Home, End, and F are transport. I and O set marks. ⌘X cuts the selection. Delete and Forward Delete do not.
 
 Phase 4, timeline and marks. `Sources/MediaCore/TimelineFollow.swift` and `Sources/PlayerBridge/TimelineScrubber.swift`.
 
 - The scrubber is between the picture and the 44 pt transport bar. Keyframe ticks come from `ProjectTimeline.keyframeTimes`. An empty index is a plain scrubber with no ticks.
-- In and Out drag live and stay on the chosen frame. Release does not snap. While Preserve GOPs is off, Delete removes `cutBounds`: In backward and Out forward through `ProjectTimeline.snapMark` (`MediaAsset.snap`). A keyframe inside a removed span is skipped. No keyframe in that direction leaves that edge. Mark notes do not announce a snap.
-- I sets In and O sets Out on the chosen frame. Marking does not move the playhead. Delete removes that expanded range with `ProjectTimeline.remove(from:to:)` and parks the playhead with `playhead(afterRemovingFrom:to:was:)` on the expanded interval. The selection stays drawn until the cut.
+- In and Out drag live and stay on the chosen frame. Release does not snap. While Preserve GOPs is off, ⌘X removes `cutBounds`: In backward and Out forward through `ProjectTimeline.snapMark` (`MediaAsset.snap`). A keyframe inside a removed span is skipped. No keyframe in that direction leaves that edge. Mark notes do not announce a snap.
+- I sets In and O sets Out on the chosen frame. Marking does not move the playhead. ⌘X removes that expanded range with `ProjectTimeline.remove(from:to:)` and parks the playhead with `playhead(afterRemovingFrom:to:was:)` on the expanded interval. The selection stays drawn until the cut.
 - `PlayerModel.time` is timeline time. `seek(fraction:)` and the scrubber seek in timeline time, then `point(at:)` and mpv get `sourceTime`. `ProjectTimeline.follow` maps the mpv clock back. Crossing a removed span uses `TransportCommand.reposition`, which does not pause. The shuttle pauses only when nothing kept is left in that direction.
 - If the next span's `sourceURL` changes, the player loads that file and seeks after `fileLoaded`.
 - On open, `ToolLocator` and `FFprobeService.probe` run off the main actor via `ProbeGate` and `MainBox.deliverProbe`. A failed probe or missing ffmpeg leaves the phase alone and uses mpv's duration. A probed duration replaces the mpv duration until the user cuts. After a cut, later duration reports do not rebuild the timeline.

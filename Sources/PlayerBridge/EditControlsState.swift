@@ -29,7 +29,7 @@ public struct EditControlsState: Equatable, Sendable {
 
     public static func cutHelp(canMark: Bool, canCut: Bool) -> String {
         if canCut {
-            return "Cut (⌫)"
+            return "Cut (⌘X)"
         }
         if !canMark {
             return "No file open"

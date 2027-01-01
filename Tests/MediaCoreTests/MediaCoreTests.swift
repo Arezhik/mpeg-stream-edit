@@ -136,6 +136,7 @@ final class MediaCoreTests: XCTestCase {
         XCTAssertTrue(containsSequence(args, ["-ss", "1.500000", "-i", "/in.mpg", "-t", "3.500000"]))
         XCTAssertTrue(containsSequence(args, ["-map", "0:v", "-map", "0:a?"]))
         XCTAssertTrue(containsSequence(args, ["-c", "copy"]))
+        XCTAssertTrue(containsSequence(args, ["-f", "vob", "/out.mpg"]))
         XCTAssertEqual(args.last, "/out.mpg")
         XCTAssertFalse(args.contains("hevc_videotoolbox"))
         XCTAssertFalse(args.contains("-vf"))
@@ -166,9 +167,11 @@ final class MediaCoreTests: XCTestCase {
         XCTAssertEqual(trim.steps.count, 3)
         XCTAssertTrue(containsSequence(trim.steps[0].arguments, ["-ss", "0.000000", "-i", "/a.mpg", "-t", "8.000000"]))
         XCTAssertTrue(containsSequence(trim.steps[1].arguments, ["-ss", "2.000000", "-i", "/b.mpg", "-t", "8.000000"]))
-        XCTAssertTrue(trim.steps[0].arguments.contains("mpegts"))
+        XCTAssertTrue(containsSequence(trim.steps[0].arguments, ["-f", "mpegts"]))
+        XCTAssertFalse(trim.steps[0].arguments.contains("vob"))
         XCTAssertTrue(containsSequence(trim.steps[2].arguments, ["-f", "concat", "-safe", "0"]))
         XCTAssertTrue(containsSequence(trim.steps[2].arguments, ["-c", "copy"]))
+        XCTAssertTrue(containsSequence(trim.steps[2].arguments, ["-f", "vob", "/out.mpg"]))
         XCTAssertEqual(trim.steps[2].arguments.last, "/out.mpg")
         let list = try XCTUnwrap(trim.steps[2].concatFile)
         XCTAssertTrue(list.contents.hasPrefix("ffconcat version 1.0\n"))
@@ -207,6 +210,7 @@ final class MediaCoreTests: XCTestCase {
         let timeline = ProjectTimeline(segments: [segment("/in.mpg", 0, 2)])
         let plan = try CommandBuilder.plan(timeline: timeline, preset: .losslessTrim, outputPath: "/out.mp4")
         XCTAssertEqual(plan.warning, "MPEG-2 stream copy into .mp4 often fails. Use .mpg, .vob, or .ts.")
+        XCTAssertFalse(plan.steps[0].arguments.contains("vob"))
         XCTAssertNil(CommandBuilder.copyContainerWarning(outputPath: "/out.mpg"))
         XCTAssertThrowsError(
             try CommandBuilder.plan(timeline: timeline, preset: .losslessTrim, outputPath: "/in.mpg")
@@ -249,6 +253,7 @@ final class MediaCoreTests: XCTestCase {
         XCTAssertTrue(outputs.contains("/exports/audio-2.mp2"))
         XCTAssertFalse(outputs.contains { $0.hasSuffix(".mp4") || $0.hasSuffix(".m4a") })
         XCTAssertFalse(plan.steps[0].arguments.contains("dvd_nav_packet"))
+        XCTAssertFalse(plan.steps[0].arguments.contains("vob"))
         XCTAssertTrue(containsSequence(plan.steps[0].arguments, ["-ss", "1.000000", "-i", "/in.mpg", "-t", "3.000000"]))
     }
 
@@ -299,6 +304,42 @@ final class MediaCoreTests: XCTestCase {
         XCTAssertTrue(plan.steps[2].arguments.contains("yadif=1"))
         XCTAssertFalse(plan.steps[2].arguments.contains("copy"))
         XCTAssertFalse(plan.steps[0].arguments.contains("yadif=1"))
+    }
+
+    func testLosslessProgramStreamUsesTheVobMuxer() throws {
+        let timeline = ProjectTimeline(segments: [segment("/in.mpg", 0, 2)])
+        for ext in ["mpg", "mpeg", "vob", "m2p"] {
+            let plan = try CommandBuilder.plan(timeline: timeline, preset: .losslessTrim, outputPath: "/out.\(ext)")
+            XCTAssertTrue(
+                containsSequence(plan.steps[0].arguments, ["-f", "vob", "/out.\(ext)"]),
+                ext
+            )
+        }
+        for ext in ["ts", "m2ts", "m2t", "mp4", "mkv", "mov"] {
+            let plan = try CommandBuilder.plan(timeline: timeline, preset: .losslessTrim, outputPath: "/out.\(ext)")
+            XCTAssertFalse(plan.steps[0].arguments.contains("vob"), ext)
+            XCTAssertFalse(containsSequence(plan.steps[0].arguments, ["-f", "mpeg"]), ext)
+        }
+        let multi = ProjectTimeline(segments: [
+            segment("/in.mpg", 0, 1),
+            segment("/in.mpg", 2, 3),
+        ])
+        let joined = try CommandBuilder.plan(
+            timeline: multi,
+            preset: .losslessJoin,
+            outputPath: "/out.mpg",
+            scratchDirectory: "/tmp/scratch"
+        )
+        XCTAssertTrue(containsSequence(joined.steps[0].arguments, ["-f", "mpegts"]))
+        XCTAssertFalse(joined.steps[0].arguments.contains("vob"))
+        XCTAssertTrue(containsSequence(joined.steps[2].arguments, ["-f", "vob", "/out.mpg"]))
+        let transport = try CommandBuilder.plan(
+            timeline: multi,
+            preset: .losslessJoin,
+            outputPath: "/out.ts",
+            scratchDirectory: "/tmp/scratch"
+        )
+        XCTAssertFalse(transport.steps.last?.arguments.contains("vob") ?? true)
     }
 
     func testMultiSegmentPlanRequiresAScratchDirectory() {

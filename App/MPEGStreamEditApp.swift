@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import PlayerBridge
 
@@ -6,10 +7,11 @@ struct MPEGStreamEditApp: App {
     @Environment(\.openWindow) private var openWindow
     @State private var model = PlayerModel()
     @State private var batch = BatchController()
+    @State private var cutFocus = CutCommandFocus()
 
     var body: some Scene {
         WindowGroup {
-            PlayerScreen(model: model)
+            PlayerScreen(model: model, cutFocus: cutFocus)
                 .frame(minWidth: 720, minHeight: 480)
         }
         .defaultSize(width: 960, height: 640)
@@ -31,6 +33,18 @@ struct MPEGStreamEditApp: App {
                 Button("Batch Queue") { openWindow(id: "batch") }
                     .keyboardShortcut("b", modifiers: [.command, .shift])
             }
+            CommandGroup(replacing: .pasteboard) {
+                Button("Cut", action: performCut)
+                    .keyboardShortcut("x", modifiers: [.command])
+                    .disabled(!CutShortcut.menuEnabled(canCut: model.canCut, focus: cutFocus.focus))
+                    .accessibilityIdentifier("mpegStreamEdit.menu.cut")
+                Button("Copy", action: performCopy)
+                    .keyboardShortcut("c", modifiers: [.command])
+                Button("Paste", action: performPaste)
+                    .keyboardShortcut("v", modifiers: [.command])
+                Button("Select All", action: performSelectAll)
+                    .keyboardShortcut("a", modifiers: [.command])
+            }
             CommandGroup(after: .pasteboard) {
                 Divider()
                 Button("Mark In") { model.setInAtPlayhead() }
@@ -39,9 +53,6 @@ struct MPEGStreamEditApp: App {
                 Button("Mark Out") { model.setOutAtPlayhead() }
                     .disabled(!model.canMark)
                     .accessibilityIdentifier("mpegStreamEdit.menu.markOut")
-                Button("Cut") { model.deleteSelection() }
-                    .disabled(!model.canCut)
-                    .accessibilityIdentifier("mpegStreamEdit.menu.cut")
                 Divider()
                 Button("Previous GOP") { model.stepGOP(forward: false) }
                     .keyboardShortcut(.upArrow, modifiers: [])
@@ -73,6 +84,37 @@ struct MPEGStreamEditApp: App {
             .padding(20)
             .frame(width: 360)
         }
+    }
+
+    /// One Cut item. ⌘X uses the same route as the player key monitor.
+    private func performCut() {
+        let focus = CutCommandPerformer.currentFocus(playerWindowIsKey: PlayerCutWindow.isKey)
+        switch CutShortcut.route(
+            keyCode: CutShortcut.commandXKeyCode,
+            characters: "x",
+            command: true,
+            focus: focus,
+            canCut: model.canCut
+        ) {
+        case .timelineCut:
+            model.deleteSelection()
+        case .textCut:
+            CutCommandPerformer.performTextCut()
+        case .none:
+            break
+        }
+    }
+
+    private func performCopy() {
+        _ = NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: nil)
+    }
+
+    private func performPaste() {
+        _ = NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil)
+    }
+
+    private func performSelectAll() {
+        _ = NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil)
     }
 
     private var showClosedCaptionsBinding: Binding<Bool> {

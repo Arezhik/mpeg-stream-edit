@@ -43,11 +43,11 @@ Keyframe-aware timeline with In/Out handles.
 - Horizontal scrubber with keyframe tick marks
 - Draggable In/Out handles stay on the chosen frame, including on release. While Preserve GOPs is off, Cut extends In backward and Out forward
 - Selected range highlighted
-- Keyboard: I set In, O set Out, Delete removes that timeline range
+- Keyboard: I set In, O set Out, ⌘X cuts that timeline range. Delete and Forward Delete do not
 
 ### Constraints
 - Cut uses `MediaAsset.snap` through `cutBounds`. Do not use nearest-keyframe. Marks stay on the chosen frame
-- Delete calls `ProjectTimeline.remove(from:to:)`
+- Cut (⌘X) calls `ProjectTimeline.remove(from:to:)`. The Delete and Forward Delete keys do not
 - Preview skips deleted segments via `point(at:)`
 - `ProjectTimeline.placing` stores the chosen frame. `cutBounds` is the cut while Preserve GOPs is off. It calls `snapMark` (`MediaAsset.snap`, In `.backward`, Out `.forward`) and walks further in that direction if the keyframe sits in a removed span. No keyframe in that direction leaves that edge. Do not snap to the nearest keyframe.
 - `PlayerModel.time` is timeline time. `ProjectTimeline.follow` turns an mpv source time into `.inside`, `.jump`, or `.ended`. A jump seeks with `TransportCommand.reposition` so the shuttle does not pause. `.ended` pauses.

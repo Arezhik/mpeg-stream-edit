@@ -83,7 +83,12 @@ public enum CommandBuilder {
         if timeline.segments.count == 1, encode == nil {
             try rejectSource(outputPath, sources: inputs)
             let segment = timeline.segments[0]
-            let args = cutArguments(segment: segment, timeline: timeline, output: outputPath, format: nil)
+            let args = cutArguments(
+                segment: segment,
+                timeline: timeline,
+                output: outputPath,
+                format: programStreamMuxer(for: outputPath)
+            )
             return ExportPlan(
                 steps: [ExportStep(arguments: args, outputs: [outputPath], concatFile: nil)],
                 warning: copyContainerWarning(outputPath: outputPath)
@@ -116,6 +121,9 @@ public enum CommandBuilder {
         try rejectSource(outputPath, sources: inputs)
         var join = ["-nostdin", "-y", "-f", "concat", "-safe", "0", "-i", listPath, "-map", "0", "-c", "copy"]
         join += outputRepair(timeline.fixTimecodeBreaks)
+        if let muxer = programStreamMuxer(for: outputPath) {
+            join += ["-f", muxer]
+        }
         join.append(outputPath)
         steps.append(ExportStep(arguments: join, outputs: [outputPath], concatFile: concat))
         return ExportPlan(steps: steps, warning: copyContainerWarning(outputPath: outputPath))
@@ -187,6 +195,16 @@ public enum CommandBuilder {
         var steps = joined.steps
         steps.append(ExportStep(arguments: args, outputs: outputs.map(\.path), concatFile: nil))
         return ExportPlan(steps: steps, warning: nil)
+    }
+
+    /// `.mpg` and `.mpeg` select FFmpeg's MPEG-1 `mpeg` muxer. `-f vob` writes an MPEG-2 program stream.
+    private static func programStreamMuxer(for outputPath: String) -> String? {
+        switch URL(fileURLWithPath: outputPath).pathExtension.lowercased() {
+        case "mpg", "mpeg", "vob", "m2p":
+            return "vob"
+        default:
+            return nil
+        }
     }
 
     private static func cutArguments(segment: EditSegment, timeline: ProjectTimeline, output: String, format: String?) -> [String] {

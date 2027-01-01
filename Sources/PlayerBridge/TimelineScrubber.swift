@@ -56,7 +56,7 @@ struct TimelineScrubber: View {
         }
         .frame(height: 36)
         .background(Color(red: 0.07, green: 0.07, blue: 0.07))
-        .help("I sets In. O sets Out. Delete cuts the selection.")
+        .help("I sets In. O sets Out. ⌘X cuts the selection.")
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Timeline")
         .accessibilityValue("\(model.currentTimecode) of \(model.durationTimecode)")
