@@ -24,7 +24,7 @@ final class EditControlsStateTests: XCTestCase {
         XCTAssertEqual(EditControlsState.markInHelp(canMark: false), "No file open")
         XCTAssertEqual(EditControlsState.markOutHelp(canMark: true), "Mark Out (O)")
         XCTAssertEqual(EditControlsState.markOutHelp(canMark: false), "No file open")
-        XCTAssertEqual(EditControlsState.cutHelp(canMark: true, canCut: true), "Cut (⌫)")
+        XCTAssertEqual(EditControlsState.cutHelp(canMark: true, canCut: true), "Cut (⌘X)")
         XCTAssertEqual(EditControlsState.cutHelp(canMark: false, canCut: false), "No file open")
         XCTAssertEqual(EditControlsState.cutHelp(canMark: true, canCut: false), "Set In and Out to cut")
     }

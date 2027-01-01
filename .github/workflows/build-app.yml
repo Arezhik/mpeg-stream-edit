@@ -1,0 +1,347 @@
+name: Build app
+
+# Manual Apple Silicon Release build. Homebrew no longer publishes Intel
+# bottles for mpv or ffmpeg, so this workflow builds arm64 only.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: >-
+          Optional git ref to build, such as refs/pull/58/head.
+          Leave empty to build the branch selected in Use workflow from.
+        required: false
+        default: ""
+        type: string
+  # Temporary: remove after PR verification
+  push:
+    branches:
+      - ci/issue-59-manual-build
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Apple Silicon Release
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.ref || github.sha }}
+
+      - name: Select Xcode 26 or newer
+        run: |
+          set -euo pipefail
+
+          # macos-15 defaults to Xcode 16.4. That install_name_tool rejects
+          # Homebrew dylibs whose __LINKEDIT segment is not packed the way
+          # 16.4 expects (libarchive.13.dylib). Pick the newest stable
+          # /Applications/Xcode_<version>.app with major version >= 26.
+          # Stay on macos-15 so the bundled bottles still run on macOS 15.
+          # Count matches instead of ${#lines[@]}. macOS runners use bash 3.2,
+          # and set -u treats an empty array length as an unbound variable.
+          shopt -s nullglob
+          lines=()
+          count=0
+          for app in /Applications/Xcode_*.app; do
+            base="$(basename "$app" .app)"
+            ver="${base#Xcode_}"
+            case "$ver" in
+              *[!0-9.]*|.*|*.|*..*) continue ;;
+            esac
+            major="${ver%%.*}"
+            if (( 10#$major < 26 )); then
+              continue
+            fi
+            IFS='.' read -r p1 p2 p3 p4 _ <<< "$ver"
+            lines+=("$(printf '%d %d %d %d %s' "${p1:-0}" "${p2:-0}" "${p3:-0}" "${p4:-0}" "$app")")
+            count=$((count + 1))
+          done
+
+          if [[ "$count" -eq 0 ]]; then
+            echo "error: no stable Xcode 26 or newer at /Applications/Xcode_<version>.app" >&2
+            echo "macos-15 is required so bundled binaries still support macOS 15; install a stable Xcode 26 or newer on the runner." >&2
+            echo "Installed Xcode apps:" >&2
+            found=0
+            for app in /Applications/Xcode*.app; do
+              echo "  $app" >&2
+              found=1
+            done
+            if [[ "$found" -eq 0 ]]; then
+              echo "  (none)" >&2
+            fi
+            exit 1
+          fi
+
+          best="$(printf '%s\n' "${lines[@]}" | sort -k1,1n -k2,2n -k3,3n -k4,4n -k5 | tail -n 1)"
+          app="${best#* * * * }"
+          developer_dir="$app/Contents/Developer"
+          if [[ ! -d "$developer_dir" ]]; then
+            echo "error: selected Xcode has no Developer directory: $developer_dir" >&2
+            exit 1
+          fi
+
+          echo "DEVELOPER_DIR=$developer_dir" >> "$GITHUB_ENV"
+          export DEVELOPER_DIR="$developer_dir"
+          echo "Selected $app"
+          xcodebuild -version
+          xcrun --find install_name_tool
+
+      - name: Install XcodeGen, mpv, and ffmpeg
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: brew install xcodegen mpv ffmpeg
+
+      - name: Package, verify, and zip
+        id: artifact
+        run: |
+          set -euo pipefail
+
+          # refs/pull/*/head still has the original packaging script, which
+          # rejects --ls-minimum-system-version and --xcode-setting. Match the
+          # case labels so this workflow can package either script.
+          legacy=1
+          if grep -q -- '--ls-minimum-system-version)' scripts/package-app.sh \
+            && grep -q -- '--xcode-setting)' scripts/package-app.sh; then
+            legacy=0
+          fi
+
+          log="$(mktemp)"
+          package_cmd=(
+            scripts/package-app.sh
+            --configuration Release
+            --sign-identity -
+            --min-macos 15.0
+          )
+          xcodebuild_wrap=""
+          codesign_wrap=""
+          saved_path="$PATH"
+          if [[ "$legacy" == 0 ]]; then
+            package_cmd+=(
+              --ls-minimum-system-version 15.0
+              --xcode-setting ARCHS=arm64
+              --xcode-setting ONLY_ACTIVE_ARCH=NO
+              --xcode-setting CODE_SIGNING_ALLOWED=NO
+              --xcode-setting CODE_SIGNING_REQUIRED=NO
+            )
+          else
+            echo "Checked-out packaging script has no --xcode-setting; wrapping xcodebuild." >&2
+            real_xcodebuild="$(command -v xcodebuild)"
+            if [[ -z "$real_xcodebuild" ]]; then
+              echo "error: xcodebuild not found" >&2
+              exit 1
+            fi
+            xcodebuild_wrap="$(mktemp -d)"
+            printf '%s\n' \
+              '#!/bin/bash' \
+              'set -euo pipefail' \
+              'exec "$XCODEBUILD_REAL" "$@" ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO' \
+              > "$xcodebuild_wrap/xcodebuild"
+            chmod +x "$xcodebuild_wrap/xcodebuild"
+            export XCODEBUILD_REAL="$real_xcodebuild"
+            export PATH="$xcodebuild_wrap:$PATH"
+          fi
+
+          # Older bundle-deps.sh runs codesign --remove-signature before
+          # install_name_tool, which can leave __LINKEDIT unpackable. Skip only
+          # that invocation. Every other codesign call uses the real tool.
+          # Current refs no longer remove the signature; the wrapper is a no-op
+          # for them. Restore PATH before later codesign --verify steps.
+          real_codesign="$(command -v codesign)"
+          if [[ -z "$real_codesign" ]]; then
+            echo "error: codesign not found" >&2
+            exit 1
+          fi
+          codesign_wrap="$(mktemp -d)"
+          printf '%s\n' \
+            '#!/bin/bash' \
+            'set -euo pipefail' \
+            'if [[ "${1:-}" == "--remove-signature" && $# -eq 2 ]]; then' \
+            '  exit 0' \
+            'fi' \
+            'exec "$CODESIGN_REAL" "$@"' \
+            > "$codesign_wrap/codesign"
+          chmod +x "$codesign_wrap/codesign"
+          export CODESIGN_REAL="$real_codesign"
+          export PATH="$codesign_wrap:$PATH"
+
+          "${package_cmd[@]}" | tee "$log"
+          export PATH="$saved_path"
+          hash -r
+          if [[ -n "$codesign_wrap" ]]; then
+            rm -rf "$codesign_wrap"
+            codesign_wrap=""
+          fi
+          if [[ -n "$xcodebuild_wrap" ]]; then
+            rm -rf "$xcodebuild_wrap"
+            xcodebuild_wrap=""
+          fi
+          unset CODESIGN_REAL
+          unset XCODEBUILD_REAL
+          packaged="$(tail -n 1 "$log")"
+          rm -f "$log"
+
+          case "$packaged" in
+            *.zip) ;;
+            *)
+              echo "error: packaging did not report a zip path" >&2
+              exit 1
+              ;;
+          esac
+          if [[ ! -f "$packaged" ]]; then
+            echo "error: packaged zip is missing: $packaged" >&2
+            exit 1
+          fi
+
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          ditto -x -k "$packaged" "$work/unpacked"
+          app="$work/unpacked/MPEGStreamEdit.app"
+          if [[ ! -d "$app" ]]; then
+            echo "error: packaged app is missing" >&2
+            exit 1
+          fi
+
+          main="$app/Contents/MacOS/MPEGStreamEdit"
+          libmpv="$app/Contents/Frameworks/libmpv.2.dylib"
+          ffmpeg="$app/Contents/Resources/bin/ffmpeg"
+          ffprobe="$app/Contents/Resources/bin/ffprobe"
+          for bin in "$main" "$libmpv" "$ffmpeg" "$ffprobe"; do
+            if [[ ! -e "$bin" ]]; then
+              echo "error: missing bundled file: $bin" >&2
+              exit 1
+            fi
+            info="$(lipo -info "$bin")"
+            printf '%s\n' "$info"
+            case "$info" in
+              *x86_64*)
+                echo "error: $bin includes x86_64; this artifact is arm64 only" >&2
+                exit 1
+                ;;
+              *arm64*) ;;
+              *)
+                echo "error: $bin is not arm64" >&2
+                exit 1
+                ;;
+            esac
+          done
+
+          plist="$app/Contents/Info.plist"
+          if /usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$plist" >/dev/null 2>&1; then
+            min_system="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$plist")"
+          else
+            min_system=""
+          fi
+          if [[ "$legacy" == 1 ]]; then
+            if [[ ! -x scripts/check-minos.sh ]]; then
+              echo "error: scripts/check-minos.sh is missing; cannot verify minimum OS" >&2
+              exit 1
+            fi
+            shopt -s nullglob
+            minos_bins=("$app/Contents/MacOS/MPEGStreamEdit")
+            minos_bins+=("$app/Contents/Resources/bin/"*)
+            minos_bins+=("$app/Contents/Frameworks/"*.dylib)
+            shopt -u nullglob
+            scripts/check-minos.sh --max 15.0 "${minos_bins[@]}"
+          fi
+          if [[ "$min_system" != "15.0" ]]; then
+            if [[ "$legacy" != 1 ]]; then
+              echo "error: LSMinimumSystemVersion is '${min_system:-missing}', expected 15.0" >&2
+              exit 1
+            fi
+            echo "Setting LSMinimumSystemVersion to 15.0 and re-signing ad hoc." >&2
+            chmod u+w "$plist"
+            if [[ -n "$min_system" ]]; then
+              /usr/libexec/PlistBuddy -c 'Set :LSMinimumSystemVersion 15.0' "$plist"
+            else
+              /usr/libexec/PlistBuddy -c 'Add :LSMinimumSystemVersion string 15.0' "$plist"
+            fi
+            codesign --force --sign - "$app"
+            codesign --verify --deep --strict "$app"
+            min_system="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$plist")"
+          fi
+          if [[ "$min_system" != "15.0" ]]; then
+            echo "error: LSMinimumSystemVersion is '$min_system', expected 15.0" >&2
+            exit 1
+          fi
+
+          version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")"
+          short_sha="$(git rev-parse --short HEAD)"
+          case "$version" in
+            ""|*[!0-9A-Za-z._-]*)
+              echo "error: unexpected version: $version" >&2
+              exit 1
+              ;;
+          esac
+          case "$short_sha" in
+            ""|*[!0-9a-f]*)
+              echo "error: unexpected commit: $short_sha" >&2
+              exit 1
+              ;;
+          esac
+
+          mkdir -p dist
+          artifact_zip="$PWD/dist/MPEGStreamEdit-${version}-${short_sha}-arm64.zip"
+          rm -f "$artifact_zip"
+          ditto -c -k --keepParent "$app" "$artifact_zip"
+
+          ditto -x -k "$artifact_zip" "$work/extracted"
+          extracted="$work/extracted/MPEGStreamEdit.app"
+          if [[ ! -d "$extracted" ]]; then
+            echo "error: rezipped app is missing" >&2
+            exit 1
+          fi
+          codesign --verify --deep --strict "$extracted"
+          "$extracted/Contents/Resources/bin/ffmpeg" -version
+          "$extracted/Contents/Resources/bin/ffprobe" -version
+
+          clang -x c -o "$work/loadmpv" - <<'EOF'
+          #include <dlfcn.h>
+          #include <stdio.h>
+          int main(int argc, char **argv) {
+            void *handle;
+            if (argc != 2) {
+              fprintf(stderr, "usage: loadmpv <dylib>\n");
+              return 2;
+            }
+            handle = dlopen(argv[1], RTLD_NOW);
+            if (handle == NULL) {
+              fprintf(stderr, "dlopen failed: %s\n", dlerror());
+              return 1;
+            }
+            dlclose(handle);
+            return 0;
+          }
+          EOF
+          "$work/loadmpv" "$extracted/Contents/Frameworks/libmpv.2.dylib"
+          echo "libmpv loaded"
+
+          name="MPEGStreamEdit-${version}-${short_sha}-arm64"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "path=$artifact_zip" >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### Apple Silicon build"
+            echo
+            echo "This download is Apple Silicon only and requires macOS 15 or later."
+            echo "Homebrew no longer publishes Intel Mac bottles for mpv and ffmpeg, so this workflow builds arm64 only."
+            echo
+            if [[ "$legacy" == 1 ]]; then
+              echo "This ref uses the original packaging script. The workflow forced an arm64 Release build, checked bundled binaries require no macOS newer than 15.0, and ad-hoc signed the app."
+              echo
+            fi
+            echo "Artifact: \`$name\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload app
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.artifact.outputs.name }}
+          path: ${{ steps.artifact.outputs.path }}
+          if-no-files-found: error
