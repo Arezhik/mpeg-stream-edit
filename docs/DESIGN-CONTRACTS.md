@@ -71,3 +71,10 @@ Single-file Save As (copy/demux/transcode) + folder drop batch queue.
 - Show `ExportPlan.warning` and wait before a stream copy into `.mp4`, `.m4v`, or `.mov`.
 - Pass `timeline.duration` as the total. More than one span supplies `scratchDirectory`.
 - Batch jobs are whole-file lossless trims, one or two at a time, written beside the source as `name.cut.ext`.
+
+## #71 Trim
+Edit › Trim (⌘T) is non-destructive. It limits playback, navigation, editing, and export to the selection. Edit › Revert Trimming (⌥⌘R) clears every trim level and keeps cuts.
+
+- Preserve GOPs off: Trim keeps at most the selection (inward snap). A mark already on a keyframe stays exact.
+- Preserve GOPs on: Trim keeps at least the selection (outward snap), limited to the visible timeline. A mark already on a keyframe stays exact.
+- Revert All Changes still restores the original timeline and clears trims. The export sheet's Lossless Trim preset is a separate action.

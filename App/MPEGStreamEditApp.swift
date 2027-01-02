@@ -43,6 +43,10 @@ struct MPEGStreamEditApp: App {
                     .disabled(!CutShortcut.menuEnabled(canCut: model.canCut, focus: cutFocus.focus))
                     .help(model.cutHelp)
                     .accessibilityIdentifier("mpegStreamEdit.menu.cut")
+                Button("Trim") { model.trimSelection() }
+                    .keyboardShortcut("t", modifiers: [.command])
+                    .disabled(!EditControlsState.trimMenuEnabled(canTrim: model.canTrim, focus: cutFocus.focus))
+                    .accessibilityIdentifier("mpegStreamEdit.menu.trim")
                 Button("Copy", action: performCopy)
                     .keyboardShortcut("c", modifiers: [.command])
                 Button("Paste", action: performPaste)
@@ -118,6 +122,10 @@ struct MPEGStreamEditApp: App {
                     .keyboardShortcut("k", modifiers: [.option])
                     .disabled(model.inMark == nil || model.outMark == nil)
                     .accessibilityIdentifier("mpegStreamEdit.menu.repeatSelection")
+                Button("Revert Trimming") { model.revertTrimming() }
+                    .keyboardShortcut("r", modifiers: [.command, .option])
+                    .disabled(!model.canRevertTrimming)
+                    .accessibilityIdentifier("mpegStreamEdit.menu.revertTrimming")
                 Button("Revert All Changes") { model.revertAllChanges() }
                     .disabled(!model.canRevertAll)
                     .accessibilityIdentifier("mpegStreamEdit.menu.revertAll")
