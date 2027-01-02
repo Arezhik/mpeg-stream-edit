@@ -230,6 +230,11 @@ final class TimecodeRepairTests: XCTestCase {
         )
         let droppedPackets = ProbeDecode.packets(from: try await Self.packetDump(dropped, video: true))
         let droppedFrames = try await Self.videoFrameCount(dropped)
+        let preservedAudio = ProbeDecode.packets(from: try await Self.packetDump(preserved, video: false))
+        let droppedAudio = ProbeDecode.packets(from: try await Self.packetDump(dropped, video: false))
+        XCTAssertGreaterThan(droppedAudio.count, 0)
+        XCTAssertLessThanOrEqual(droppedAudio.count, preservedAudio.count)
+        XCTAssertLessThan(droppedAudio.count, 300)
         XCTAssertEqual(
             droppedPackets.count,
             preservedPackets.count - expectedDrop,

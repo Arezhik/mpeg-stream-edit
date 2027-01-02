@@ -375,17 +375,27 @@ public struct TimecodeRepairer: Sendable {
             "-show_entries", "packet=pts_time",
             "-of", "csv=p=0", piece.path,
         ]))
-        let elementary = ProbeDecode.packets(from: try await probe([
+        // ffprobe CSV always emits pts_time,size,pos. ProbeDecode.packets reads
+        // column 2 as position, which would swap size and pos and cut mid-packet.
+        let text = try await probe([
             "-v", "quiet",
-            "-show_entries", "packet=pts_time,pos,size",
+            "-show_entries", "packet=pts_time,size,pos",
             "-of", "csv=p=0", file.path,
-        ]))
+        ])
+        var elementary: [(position: Int64, size: Int64)] = []
+        for line in text.split(whereSeparator: \.isNewline) {
+            let parts = line.split(separator: ",", omittingEmptySubsequences: false).map {
+                $0.trimmingCharacters(in: .whitespaces)
+            }
+            guard parts.count >= 3, let size = Int64(parts[1]), let position = Int64(parts[2]), size > 0 else { continue }
+            elementary.append((position: position, size: size))
+        }
         let count = min(pieceAudio.count, elementary.count)
         guard count > 0 else { return file }
         var rows: [(pts: TimeInterval, position: Int64, size: Int64)] = []
         for offset in 0..<count {
-            guard let position = elementary[offset].position, let size = elementary[offset].size else { continue }
-            rows.append((pts: pieceAudio[offset].pts, position: position, size: size))
+            let packet = elementary[offset]
+            rows.append((pts: pieceAudio[offset].pts, position: packet.position, size: packet.size))
         }
         let data = try Data(contentsOf: file)
         let cut = TimecodeRepair.droppingPackets(
