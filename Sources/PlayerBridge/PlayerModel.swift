@@ -8,6 +8,9 @@ import UniformTypeIdentifiers
 struct EditSnapshot: Equatable {
     var timeline: ProjectTimeline
     var streams: [MediaStream]
+    var preserveGOPs: Bool = false
+    var trimAsset: MediaAsset?
+    var fps: Double = 29.97
 }
 
 @MainActor
@@ -26,6 +29,10 @@ public final class PlayerModel {
     public private(set) var outMark: TimeInterval?
     public private(set) var markNote: String?
     public var showGoToTimeSheet = false
+    public var showTimecodeSheet = false
+    public private(set) var scannedBreaks: [TimecodeBreak] = []
+    public private(set) var timecodeRepairNote: String?
+    public private(set) var timecodeRepairBusy = false
     /// Incremented by Export…. The screen presents the sheet. This does not start ffmpeg.
     public private(set) var exportRequest = 0
     public var volume: Double = 1 {
@@ -178,11 +185,40 @@ public final class PlayerModel {
     }
 
     public var canCut: Bool {
-        EditControlsState.canCut(
+        let marksAllow = EditControlsState.canCut(
             isReady: phase == .ready,
             duration: duration,
             inMark: inMark,
             outMark: outMark
+        )
+        guard marksAllow else { return false }
+        return resolvedCutRange() != nil
+    }
+
+    public var cutHelp: String {
+        EditControlsState.cutHelp(
+            canMark: canMark,
+            canCut: canCut,
+            preserveGOPsBlocksCut: preserveGOPsBlocksCut
+        )
+    }
+
+    /// Preserve GOPs is on, both marks are set, and the inward GOP range is empty.
+    private var preserveGOPsBlocksCut: Bool {
+        guard preserveGOPs, canMark, let start = inMark, let end = outMark, start < end else { return false }
+        return resolvedCutRange() == nil
+    }
+
+    private func resolvedCutRange() -> CutRange? {
+        guard let start = inMark, let end = outMark, start < end else { return nil }
+        guard let asset else { return CutRange(start: start, end: end) }
+        return timeline.editBounds(
+            inMark: start,
+            outMark: end,
+            asset: asset,
+            fps: fps,
+            preserveGOPs: preserveGOPs,
+            operation: .cut
         )
     }
 
@@ -251,6 +287,9 @@ public final class PlayerModel {
         inMark = nil
         outMark = nil
         markNote = nil
+        scannedBreaks = []
+        timecodeRepairNote = nil
+        showTimecodeSheet = false
         jumpTarget = nil
         jumpMisses = 0
         playheadHold = nil
@@ -734,7 +773,87 @@ public final class PlayerModel {
 
     func editSnapshot() -> EditSnapshot? {
         guard phase == .ready, timeline.duration > 0 else { return nil }
-        return EditSnapshot(timeline: timeline, streams: asset?.streams ?? [])
+        return EditSnapshot(
+            timeline: timeline,
+            streams: asset?.streams ?? [],
+            preserveGOPs: preserveGOPs,
+            trimAsset: asset,
+            fps: fps
+        )
+    }
+
+    /// Timeline time for a break. `previousPTS` is an absolute source PTS.
+    public func timelineTime(for breakItem: TimecodeBreak) -> TimeInterval {
+        let offset = probeTrace?.rebaseOffset ?? 0
+        let source = TimecodeBreakClock.rebasedSourceTime(
+            absolutePTS: breakItem.previousPTS,
+            rebaseOffset: offset
+        )
+        let url = openedURL ?? asset?.url ?? URL(fileURLWithPath: "/")
+        return timeline.timelineTimeForBreak(sourceURL: url, rebasedSourceTime: source)
+    }
+
+    public func seekToBreak(_ breakItem: TimecodeBreak) {
+        seek(to: timelineTime(for: breakItem))
+    }
+
+    public var canFixTimecodeBreaks: Bool {
+        (phase == .ready || phase == .loading) && openedURL != nil
+    }
+
+    public func beginTimecodeRepair() {
+        guard openedURL != nil else { return }
+        timecodeRepairNote = timelineEdited
+            ? "Cuts are not copied. Fix writes a new file and opens that copy. The original file stays as it is."
+            : nil
+        showTimecodeSheet = true
+        Task { await refreshTimecodeScan() }
+    }
+
+    public func refreshTimecodeScan() async {
+        guard let path = openedPath else {
+            scannedBreaks = []
+            return
+        }
+        guard let tools = ToolLocator.locate() else {
+            scannedBreaks = asset?.timecodeBreaks ?? []
+            return
+        }
+        do {
+            scannedBreaks = try await FFprobeService(executable: tools.ffprobe).scanTimecodeBreaks(path: path)
+        } catch {
+            scannedBreaks = asset?.timecodeBreaks ?? []
+        }
+    }
+
+    /// Lossless remux into a new file under Caches, then open that copy.
+    public func repairTimecode(preserveFrames: Bool) async {
+        guard let source = openedURL, !timecodeRepairBusy else { return }
+        timecodeRepairBusy = true
+        defer { timecodeRepairBusy = false }
+        guard let tools = ToolLocator.locate() else {
+            timecodeRepairNote = "ffmpeg was not found."
+            return
+        }
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let hasAudio = asset?.streams.contains { $0.codecType == "audio" } ?? false
+        let codec = asset?.streams.first { $0.codecType == "audio" }?.codecName
+        let repairer = TimecodeRepairer(ffmpeg: tools.ffmpeg, ffprobe: tools.ffprobe)
+        do {
+            let output = try await repairer.repair(
+                source: source,
+                mode: preserveFrames ? .preserveFrames : .drop,
+                frameRate: TimecodeRepair.frameRateArgument(fps: fps),
+                hasAudio: hasAudio,
+                audioCodec: codec,
+                cachesDirectory: caches
+            )
+            showTimecodeSheet = false
+            open(url: output)
+        } catch {
+            timecodeRepairNote = "Repair failed."
+        }
     }
 
     /// Drops the previous file's caption answer so its toggle cannot stay enabled.

@@ -60,6 +60,9 @@ public struct PlayerScreen: View {
         .sheet(isPresented: $model.showGoToTimeSheet) {
             GoToTimeSheet(model: model)
         }
+        .sheet(isPresented: $model.showTimecodeSheet) {
+            FixTimecodeBreaksSheet(model: model)
+        }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button("Open…", action: model.openPanel)
@@ -174,15 +177,15 @@ public struct PlayerScreen: View {
                         HStack(spacing: 6) {
                             ForEach(model.timecodeBreaks) { breakItem in
                                 Button {
-                                    model.seek(to: breakItem.previousPTS)
+                                    model.seekToBreak(breakItem)
                                 } label: {
-                                    Text(TimecodeFormat.string(seconds: breakItem.previousPTS, fps: model.fps))
+                                    Text(TimecodeFormat.string(seconds: model.timelineTime(for: breakItem), fps: model.fps))
                                         .font(.system(.caption, design: .monospaced))
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 4)
                                 }
                                 .buttonStyle(.bordered)
-                                .help("PTS \(breakItem.previousPTS) jumps to \(breakItem.nextPTS)")
+                                .help("\(breakItem.stream.label) PTS \(breakItem.previousPTS) jumps to \(breakItem.nextPTS)")
                             }
                         }
                     }
@@ -326,7 +329,7 @@ public struct PlayerScreen: View {
             }
             .buttonStyle(.borderless)
             .disabled(!model.canCut)
-            .help(EditControlsState.cutHelp(canMark: model.canMark, canCut: model.canCut))
+            .help(model.cutHelp)
             .accessibilityLabel("Cut")
             .accessibilityIdentifier("mpegStreamEdit.editStrip.cut")
         }

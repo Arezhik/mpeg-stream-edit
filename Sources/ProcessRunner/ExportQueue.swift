@@ -30,7 +30,10 @@ public enum ExportPrep {
         preset: ExportPreset,
         outputPath: String,
         streams: [MediaStream],
-        scratchDirectory: String
+        scratchDirectory: String,
+        preserveGOPs: Bool = false,
+        trimAsset: MediaAsset? = nil,
+        fps: Double = 29.97
     ) -> PreparedExport {
         do {
             let plan = try CommandBuilder.plan(
@@ -38,7 +41,10 @@ public enum ExportPrep {
                 preset: preset,
                 outputPath: outputPath,
                 streams: streams,
-                scratchDirectory: scratchDirectory
+                scratchDirectory: scratchDirectory,
+                preserveGOPs: preserveGOPs,
+                trimAsset: trimAsset,
+                fps: fps
             )
             return .ready(plan)
         } catch let error as ExportError {

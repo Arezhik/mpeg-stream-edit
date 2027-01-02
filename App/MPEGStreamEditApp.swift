@@ -41,6 +41,7 @@ struct MPEGStreamEditApp: App {
                 Button("Cut", action: performCut)
                     .keyboardShortcut("x", modifiers: [.command])
                     .disabled(!CutShortcut.menuEnabled(canCut: model.canCut, focus: cutFocus.focus))
+                    .help(model.cutHelp)
                     .accessibilityIdentifier("mpegStreamEdit.menu.cut")
                 Button("Copy", action: performCopy)
                     .keyboardShortcut("c", modifiers: [.command])
@@ -114,6 +115,9 @@ struct MPEGStreamEditApp: App {
                 Button("Revert All Changes") { model.revertAllChanges() }
                     .disabled(!model.canRevertAll)
                     .accessibilityIdentifier("mpegStreamEdit.menu.revertAll")
+                Button("Fix Timecode Breaks…") { model.beginTimecodeRepair() }
+                    .disabled(!model.canFixTimecodeBreaks)
+                    .accessibilityIdentifier("mpegStreamEdit.menu.fixTimecodeBreaks")
                 Divider()
                 Button("Previous GOP") { model.stepGOP(forward: false) }
                     .keyboardShortcut(.upArrow, modifiers: [])

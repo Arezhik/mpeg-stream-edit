@@ -98,7 +98,8 @@ enum ProbeDecode {
         }
     }
 
-    /// `pts_time,flags` rows whose flags contain `K`, or `time,1` key-frame rows.
+    /// `pts_time,flags` rows whose flags contain `K`, `time,1` key-frame rows,
+    /// or ffprobe frame rows printed as `key_frame,best_effort_timestamp_time`.
     /// Bare timestamps are kept only when ffprobe printed no flag column at all.
     static func keyframeTimes(from output: String) -> [TimeInterval] {
         var flagged: [TimeInterval] = []
@@ -114,16 +115,47 @@ enum ProbeDecode {
                 continue
             }
             sawFlags = true
-            let parts = trimmed.split(separator: separator, maxSplits: 1, omittingEmptySubsequences: false)
-            guard parts.count == 2 else { continue }
-            let stamp = parts[0].trimmingCharacters(in: .whitespaces)
-            if stamp.isEmpty || stamp == "N/A" { continue }
-            guard isKeyframeFlag(parts[1]), let time = finiteTime(stamp) else { continue }
+            guard let time = keyframeStamp(in: trimmed, separator: separator) else { continue }
             if seen.insert(time).inserted { flagged.append(time) }
         }
         if sawFlags { return flagged.sorted() }
         var bareSeen = Set<TimeInterval>()
         return bare.filter { bareSeen.insert($0).inserted }.sorted()
+    }
+
+    /// True when a keyframe row was printed without a presentation time.
+    /// `keyframeTimes` skips that picture, so the index is missing a GOP.
+    static func keyframeRowsLackTimestamps(_ output: String) -> Bool {
+        for line in output.split(whereSeparator: \.isNewline) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty { continue }
+            let separator: Character? = trimmed.contains(",") ? "," : (trimmed.contains("|") ? "|" : nil)
+            guard let separator else { continue }
+            let fields = fields(in: trimmed, separator: separator)
+            guard fields.contains(where: { isKeyframeFlag($0) }) else { continue }
+            let timed = fields.contains { $0 != "1" && finiteTime($0) != nil }
+            if !timed { return true }
+        }
+        return false
+    }
+
+    /// Packet rows lead with the timestamp. Frame rows from ffprobe lead with `1`.
+    private static func keyframeStamp(in line: String, separator: Character) -> TimeInterval? {
+        let fields = fields(in: line, separator: separator)
+        guard let first = fields.first else { return nil }
+        if let time = finiteTime(first), fields.dropFirst().contains(where: { isKeyframeFlag($0) }) {
+            return time
+        }
+        if isKeyframeFlag(first) {
+            return fields.dropFirst().compactMap { finiteTime($0) }.first
+        }
+        return nil
+    }
+
+    private static func fields(in line: String, separator: Character) -> [String] {
+        line.split(separator: separator, omittingEmptySubsequences: false).map {
+            $0.trimmingCharacters(in: .whitespaces)
+        }.filter { !$0.isEmpty }
     }
 
     static func sawKeyframeFlags(in output: String) -> Bool {
@@ -134,10 +166,9 @@ enum ProbeDecode {
         return false
     }
 
-    private static func isKeyframeFlag(_ flags: Substring) -> Bool {
+    private static func isKeyframeFlag(_ flags: some StringProtocol) -> Bool {
         if flags.contains("K") { return true }
-        let token = flags.trimmingCharacters(in: .whitespaces)
-        return token == "1"
+        return flags.trimmingCharacters(in: .whitespaces) == "1"
     }
 
     private static func finiteTime(_ text: String) -> TimeInterval? {
@@ -257,21 +288,87 @@ enum ProbeDecode {
         return start
     }
 
-    static func timecodeBreaks(from output: String, threshold: TimeInterval = 1.0) -> [TimecodeBreak] {
-        var previous: TimeInterval?
-        var found: [TimecodeBreak] = []
+    struct ProbePacket: Equatable, Sendable {
+        var pts: TimeInterval
+        var position: Int64?
+        var size: Int64?
+        var keyframe: Bool
+    }
+
+    /// `pts_time` rows, or `pts_time,pos,flags` / `pts_time,pos,size` rows.
+    static func packets(from output: String) -> [ProbePacket] {
+        var rows: [ProbePacket] = []
         for line in output.split(whereSeparator: \.isNewline) {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
-            let field = trimmed.split(separator: ",", maxSplits: 1).first.map(String.init) ?? trimmed
-            guard let current = finiteTime(field) else { continue }
-            if let previous,
-               abs(current - previous) >= threshold,
-               current.isFinite,
-               previous.isFinite {
-                found.append(TimecodeBreak(previousPTS: previous, nextPTS: current))
+            if trimmed.isEmpty { continue }
+            let parts = trimmed.split(separator: ",", omittingEmptySubsequences: false).map {
+                $0.trimmingCharacters(in: .whitespaces)
             }
-            previous = current
+            guard let pts = finiteTime(parts[0]) else { continue }
+            var position: Int64?
+            var size: Int64?
+            var keyframe = false
+            if parts.count >= 2, let pos = Int64(parts[1]) {
+                position = pos
+            }
+            if parts.count >= 3 {
+                if let number = Int64(parts[2]), !parts[2].contains(where: \.isLetter) {
+                    size = number
+                } else if parts[2].contains("K") {
+                    keyframe = true
+                }
+            }
+            if parts.count >= 4, parts[3].contains("K") {
+                keyframe = true
+            }
+            rows.append(ProbePacket(pts: pts, position: position, size: size, keyframe: keyframe))
+        }
+        return rows
+    }
+
+    static func timecodeBreaks(
+        from output: String,
+        threshold: TimeInterval = 1.0,
+        stream: TimecodeStream = .video
+    ) -> [TimecodeBreak] {
+        let rows = packets(from: output)
+        var found: [TimecodeBreak] = []
+        var previous: ProbePacket?
+        for row in rows {
+            if let previous, abs(row.pts - previous.pts) >= threshold {
+                found.append(TimecodeBreak(
+                    previousPTS: previous.pts,
+                    nextPTS: row.pts,
+                    stream: stream,
+                    nextPacketPosition: row.position
+                ))
+            }
+            previous = row
         }
         return found
+    }
+
+    /// Mid-GOP discontinuities. A break that lands on a keyframe drops nothing.
+    struct GOPDrop: Equatable, Sendable {
+        var packetPosition: Int64
+        var firstDroppedPTS: TimeInterval
+        var nextKeyframePTS: TimeInterval
+    }
+
+    static func gopDrops(packets: [ProbePacket], threshold: TimeInterval = 1.0) -> [GOPDrop] {
+        var drops: [GOPDrop] = []
+        for index in packets.indices.dropFirst() {
+            let previous = packets[index - 1]
+            let current = packets[index]
+            guard abs(current.pts - previous.pts) >= threshold, let position = current.position else { continue }
+            if current.keyframe { continue }
+            let nextKey = packets[index...].first(where: \.keyframe)?.pts ?? current.pts
+            drops.append(GOPDrop(
+                packetPosition: position,
+                firstDroppedPTS: current.pts,
+                nextKeyframePTS: nextKey
+            ))
+        }
+        return drops
     }
 }

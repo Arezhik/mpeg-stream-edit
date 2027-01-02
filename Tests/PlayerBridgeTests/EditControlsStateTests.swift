@@ -28,4 +28,22 @@ final class EditControlsStateTests: XCTestCase {
         XCTAssertEqual(EditControlsState.cutHelp(canMark: false, canCut: false), "No file open")
         XCTAssertEqual(EditControlsState.cutHelp(canMark: true, canCut: false), "Set In and Out to cut")
     }
+
+    func testCutIsDisabledWhenTheInwardRangeIsEmpty() {
+        XCTAssertFalse(EditControlsState.canCut(
+            isReady: true,
+            duration: 10,
+            inMark: 3,
+            outMark: 6,
+            cutRangeAvailable: false
+        ))
+        XCTAssertEqual(
+            EditControlsState.cutHelp(canMark: true, canCut: false, preserveGOPsBlocksCut: true),
+            "Selection is inside one GOP; turn off Preserve GOPs to cut it."
+        )
+        XCTAssertEqual(
+            EditControlsState.cutHelp(canMark: true, canCut: true, preserveGOPsBlocksCut: true),
+            "Cut (⌘X)"
+        )
+    }
 }

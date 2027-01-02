@@ -75,6 +75,31 @@ public struct FFprobeService: Sendable {
         try await readKeyframes(path: path).times
     }
 
+    /// On-demand scan of the first video stream and the first audio stream.
+    /// Each break keeps its stream label. A jump in both streams is listed twice.
+    public func scanTimecodeBreaks(path: String) async throws -> [TimecodeBreak] {
+        let video = try await run([
+            "-v", "quiet", "-select_streams", "v:0",
+            "-show_entries", "packet=pts_time,pos,flags",
+            "-of", "csv=p=0", path,
+        ])
+        let videoBreaks = ProbeDecode.timecodeBreaks(from: video.stdout, stream: .video)
+        let audioBreaks: [TimecodeBreak]
+        do {
+            let audio = try await run([
+                "-v", "quiet", "-select_streams", "a:0",
+                "-show_entries", "packet=pts_time,pos",
+                "-of", "csv=p=0", path,
+            ])
+            audioBreaks = ProbeDecode.timecodeBreaks(from: audio.stdout, stream: .audio)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            audioBreaks = []
+        }
+        return videoBreaks + audioBreaks
+    }
+
     /// Metadata is required. A broken index becomes an empty keyframe list so playback can still start.
     /// Keyframe PTS is rebased by `format.start_time` when the index is absolute (see `ProbeDecode`).
     public func probe(path: String) async throws -> MediaAsset {
@@ -170,7 +195,8 @@ public struct FFprobeService: Sendable {
         ])
         let clock = try await diagnosticClock(path: path)
         let fromPackets = ProbeDecode.keyframeTimes(from: packets.stdout)
-        if !fromPackets.isEmpty || ProbeDecode.sawKeyframeFlags(in: packets.stdout) {
+        let incomplete = ProbeDecode.keyframeRowsLackTimestamps(packets.stdout)
+        if !incomplete && (!fromPackets.isEmpty || ProbeDecode.sawKeyframeFlags(in: packets.stdout)) {
             return KeyframeRead(
                 times: fromPackets,
                 ptsPresent: clock.ptsPresent,
@@ -182,12 +208,28 @@ public struct FFprobeService: Sendable {
             "-v", "error", "-select_streams", "v:0", "-skip_frame", "nokey",
             "-show_entries", "frame=best_effort_timestamp_time,key_frame", "-of", "csv=p=0", path,
         ])
-        let times = ProbeDecode.keyframeTimes(from: frames.stdout)
+        let frameTimes = ProbeDecode.keyframeTimes(from: frames.stdout)
+        if incomplete && frameTimes.count > fromPackets.count {
+            return KeyframeRead(
+                times: frameTimes,
+                ptsPresent: clock.ptsPresent,
+                dtsPresent: clock.dtsPresent,
+                source: "best_effort_timestamp_time"
+            )
+        }
+        if !fromPackets.isEmpty || ProbeDecode.sawKeyframeFlags(in: packets.stdout) {
+            return KeyframeRead(
+                times: fromPackets,
+                ptsPresent: clock.ptsPresent,
+                dtsPresent: clock.dtsPresent,
+                source: "pts_time"
+            )
+        }
         return KeyframeRead(
-            times: times,
+            times: frameTimes,
             ptsPresent: clock.ptsPresent,
             dtsPresent: clock.dtsPresent,
-            source: times.isEmpty ? "none" : "best_effort_timestamp_time"
+            source: frameTimes.isEmpty ? "none" : "best_effort_timestamp_time"
         )
     }
 

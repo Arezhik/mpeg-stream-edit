@@ -33,6 +33,11 @@ public struct ExportPlan: Equatable, Sendable {
     public var steps: [ExportStep]
     /// Shown before export. Nil when the output container is a normal MPEG copy target.
     public var warning: String?
+
+    public init(steps: [ExportStep], warning: String? = nil) {
+        self.steps = steps
+        self.warning = warning
+    }
 }
 
 public enum ExportError: Error, Equatable, Sendable {
@@ -53,9 +58,19 @@ public enum CommandBuilder {
         preset: ExportPreset,
         outputPath: String,
         streams: [MediaStream] = [],
-        scratchDirectory: String = ""
+        scratchDirectory: String = "",
+        preserveGOPs: Bool = false,
+        trimAsset: MediaAsset? = nil,
+        fps: Double = 29.97
     ) throws -> ExportPlan {
         if outputPath.isEmpty { throw ExportError.invalidOutput }
+        let timeline = trimmed(
+            timeline,
+            preset: preset,
+            preserveGOPs: preserveGOPs,
+            trimAsset: trimAsset,
+            fps: fps
+        )
         try validate(timeline)
         switch preset {
         case .losslessTrim, .losslessJoin:
@@ -71,6 +86,18 @@ public enum CommandBuilder {
         let ext = URL(fileURLWithPath: outputPath).pathExtension.lowercased()
         guard ["mp4", "m4v", "mov"].contains(ext) else { return nil }
         return "MPEG-2 stream copy into .\(ext) often fails. Use .mpg, .vob, or .ts."
+    }
+
+    /// Lossless Trim uses the trim column of the Preserve GOPs table. Other presets export the timeline as stored.
+    private static func trimmed(
+        _ timeline: ProjectTimeline,
+        preset: ExportPreset,
+        preserveGOPs: Bool,
+        trimAsset: MediaAsset?,
+        fps: Double
+    ) -> ProjectTimeline {
+        guard preset == .losslessTrim, let trimAsset else { return timeline }
+        return timeline.applyingTrimBounds(asset: trimAsset, fps: fps, preserveGOPs: preserveGOPs)
     }
 
     private static func copyPlan(
