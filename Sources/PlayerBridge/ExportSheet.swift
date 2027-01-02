@@ -91,10 +91,16 @@ final class ExportRun {
             return
         }
         discardPending()
+        let visible = snapshot.timeline.visibleTimeline
+        guard visible.duration > 0 else {
+            message = "Nothing to export."
+            phase = .failed
+            return
+        }
         message = nil
-        let panel = makePanel(snapshot.timeline)
+        let panel = makePanel(visible)
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        let scratch = ExportPrep.makeScratch(segmentCount: snapshot.timeline.segments.count)
+        let scratch = ExportPrep.makeScratch(segmentCount: visible.segments.count)
         var preparedTimeline = snapshot.timeline
         preparedTimeline.fixTimecodeBreaks = fixTimecodeBreaks
         preparedTimeline.preserveFramesOnTimecodeBreaks = preserveFramesOnTimecodeBreaks
@@ -212,14 +218,44 @@ final class ExportRun {
         message = error.map { ExportPrep.runnerMessage($0) } ?? "Export failed."
     }
 
-    /// Lossless Trim duration after the Preserve GOPs trim column. Other presets keep the edit timeline.
+    /// Visible timeline. Lossless Trim then applies the Preserve GOPs column and clips any outward expansion to the active trim.
     static func exportDuration(snapshot: EditSnapshot, choice: ExportChoice) -> TimeInterval {
-        guard choice == .trim, let asset = snapshot.trimAsset else { return snapshot.timeline.duration }
-        return snapshot.timeline.applyingTrimBounds(
-            asset: asset,
-            fps: snapshot.fps,
-            preserveGOPs: snapshot.preserveGOPs
-        ).duration
+        projected(snapshot: snapshot, choice: choice).duration
+    }
+
+    /// Same projection as `CommandBuilder.plan`: visible window, then Lossless Trim bounds, then clip to `trimStack.last`.
+    private static func projected(snapshot: EditSnapshot, choice: ExportChoice) -> ProjectTimeline {
+        let timeline = snapshot.timeline
+        let base = timeline.trimStack.isEmpty ? timeline : timeline.visibleTimeline
+        let adjusted: ProjectTimeline
+        if choice == .trim, let asset = snapshot.trimAsset {
+            adjusted = base.applyingTrimBounds(
+                asset: asset,
+                fps: snapshot.fps,
+                preserveGOPs: snapshot.preserveGOPs
+            )
+        } else {
+            adjusted = base
+        }
+        guard let window = timeline.trimStack.last, !timeline.trimStack.isEmpty else { return adjusted }
+        return clipping(adjusted, to: window)
+    }
+
+    /// Drops overlaps of `0.0005` s or less, matching the edit sliver used by the export plan.
+    private static func clipping(_ timeline: ProjectTimeline, to window: TimeRange) -> ProjectTimeline {
+        var copy = timeline
+        copy.segments = timeline.segments.compactMap { segment in
+            let start = max(segment.inPoint, window.start)
+            let end = min(segment.outPoint, window.end)
+            guard end - start > 0.000_5 else { return nil }
+            return EditSegment(
+                id: segment.id,
+                sourceURL: segment.sourceURL,
+                inPoint: start,
+                outPoint: end
+            )
+        }
+        return copy
     }
 
     private func makePanel(_ timeline: ProjectTimeline) -> NSSavePanel {
@@ -302,6 +338,7 @@ struct ExportSheet: View {
                 case .idle, .failed:
                     Button("Choose Destination…") { run.chooseDestination(snapshot: model.editSnapshot()) }
                         .keyboardShortcut(.defaultAction)
+                        .disabled(!canExportVisibleTimeline)
                 }
             }
         }
@@ -309,6 +346,11 @@ struct ExportSheet: View {
         .frame(width: 420)
         .onAppear { run.resetIfIdle() }
         .onDisappear { run.stop() }
+    }
+
+    private var canExportVisibleTimeline: Bool {
+        guard let snapshot = model.editSnapshot() else { return false }
+        return snapshot.timeline.visibleTimeline.duration > 0
     }
 
     private var summary: String {
