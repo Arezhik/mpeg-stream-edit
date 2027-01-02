@@ -78,7 +78,10 @@ public final class PlayerModel {
     /// Cache hits still call a mutating method. Ignoring this property stops a read from invalidating SwiftUI.
     @ObservationIgnored private var keyframeCache = KeyframeTimelineCache()
     private var sawFrame = false
-    private var timeline = ProjectTimeline()
+    /// Full edit, including footage hidden by the active trim.
+    private var editTimeline = ProjectTimeline()
+    /// Playback, marks, and the on-screen duration. Trims project this from `editTimeline`.
+    private var timeline: ProjectTimeline { editTimeline.visibleTimeline }
     private var originalTimeline = ProjectTimeline()
     private var timelineEdited = false
     /// One slot: the edit before the last successful Mark In, Mark Out, or Cut.
@@ -241,8 +244,29 @@ public final class PlayerModel {
         editHistory.canRedo
     }
 
+    /// Both marks on one opened file, and a snapped window that changes the visible timeline.
+    public var canTrim: Bool {
+        EditControlsState.canTrim(
+            isReady: phase == .ready,
+            singleSource: singleOpenedSource,
+            inMark: inMark,
+            outMark: outMark,
+            hasSnappedChange: snappedTrimWindow() != nil
+        )
+    }
+
+    public var canRevertTrimming: Bool {
+        EditControlsState.canRevertTrimming(
+            isReady: phase == .ready,
+            trimActive: !editTimeline.trimStack.isEmpty
+        )
+    }
+
     public var canRevertAll: Bool {
-        timelineEdited
+        EditControlsState.canRevertAll(
+            timelineEdited: timelineEdited,
+            trimActive: !editTimeline.trimStack.isEmpty
+        )
     }
 
     public var undoMenuTitle: String {
@@ -320,7 +344,7 @@ public final class PlayerModel {
         openedURL = url
         openedPath = url.path
         loadedPath = url.path
-        timeline = ProjectTimeline.whole(url: url, duration: 0)
+        editTimeline = ProjectTimeline.whole(url: url, duration: 0)
         activeSegmentID = timeline.segments.first?.id
         awaitingFile = true
         engine.load(path: url.path)
@@ -609,9 +633,16 @@ public final class PlayerModel {
         guard let bounds = resolvedCutRange() else { return }
         let next = timeline.playhead(afterRemovingFrom: bounds.start, to: bounds.end, was: time)
         let beforeEdit = currentEditState()
-        let before = timeline
-        timeline.remove(from: bounds.start, to: bounds.end)
-        guard timeline != before else { return }
+        if editTimeline.trimStack.isEmpty {
+            let before = editTimeline
+            editTimeline.remove(from: bounds.start, to: bounds.end)
+            guard editTimeline != before else { return }
+        } else {
+            let total = timeline.duration
+            let lower = min(max(bounds.start, 0), total)
+            let upper = min(max(bounds.end, 0), total)
+            guard editTimeline.cutVisible(from: lower, to: upper) else { return }
+        }
         timelineEdited = true
         cancelGOPFill(purge: true, reason: "cut")
         inMark = nil
@@ -631,6 +662,34 @@ public final class PlayerModel {
         }
     }
 
+    /// Focuses playback and export on the snapped selection. Hidden footage stays in the edit.
+    public func trimSelection() {
+        guard canTrim, let range = snappedTrimWindow() else { return }
+        let source = sourceTimeForPlayhead()
+        let before = currentEditState()
+        guard editTimeline.trim(to: range) else { return }
+        timelineEdited = true
+        inMark = nil
+        outMark = nil
+        markNote = nil
+        movePlayhead(toVisibleSource: source)
+        editHistory.record(action: .trim, before: before, after: currentEditState())
+    }
+
+    /// Drops every trim level. Cuts made inside or outside a trim stay.
+    public func revertTrimming() {
+        guard canRevertTrimming else { return }
+        let source = sourceTimeForPlayhead()
+        let before = currentEditState()
+        guard editTimeline.revertTrimming() else { return }
+        inMark = nil
+        outMark = nil
+        markNote = nil
+        timelineEdited = editTimeline.segments != originalTimeline.segments
+        movePlayhead(toVisibleSource: source)
+        editHistory.record(action: .revertTrimming, before: before, after: currentEditState())
+    }
+
     /// Restores the one saved edit. A second call does nothing. There is no redo.
     public func undo() {
         guard let restored = editHistory.undo() else { return }
@@ -646,7 +705,7 @@ public final class PlayerModel {
     public func redo() {
         guard let restored = editHistory.redo() else { return }
         if restored.seeksPlayhead {
-            timeline = restored.state.timeline
+            editTimeline = restored.state.timeline
             timelineEdited = restored.state.timelineEdited
             inMark = restored.state.marks.inMark
             outMark = restored.state.marks.outMark
@@ -764,7 +823,7 @@ public final class PlayerModel {
     /// Test seam. Installs keyframes and a timeline. Does not open a file or touch mpv.
     func testingInstallKeyframeSource(url: URL, keyframes: [TimeInterval], duration: TimeInterval) {
         openedURL = url
-        timeline = ProjectTimeline.whole(url: url, duration: duration)
+        editTimeline = ProjectTimeline.whole(url: url, duration: duration)
         asset = MediaAsset(
             url: url,
             formatName: nil,
@@ -783,7 +842,54 @@ public final class PlayerModel {
 
     /// Test seam. Removes a timeline span so mapped keyframe ticks change.
     func testingRemoveTimeline(from start: TimeInterval, to end: TimeInterval) {
-        timeline.remove(from: start, to: end)
+        editTimeline.remove(from: start, to: end)
+    }
+
+    /// Test seam. Ready file, whole timeline, keyframes, marks, and playhead. Does not touch mpv.
+    func testingInstallReadyEdit(
+        url: URL,
+        duration: TimeInterval,
+        keyframes: [TimeInterval],
+        inMark: TimeInterval?,
+        outMark: TimeInterval?,
+        playhead: TimeInterval = 0
+    ) {
+        phase = .ready
+        openedURL = url
+        openedPath = url.path
+        loadedPath = url.path
+        asset = MediaAsset(
+            url: url,
+            formatName: nil,
+            duration: duration,
+            bitrate: nil,
+            streams: [],
+            keyframes: keyframes
+        )
+        editTimeline = ProjectTimeline.whole(url: url, duration: duration)
+        originalTimeline = editTimeline
+        timelineEdited = false
+        editHistory.clear()
+        self.inMark = inMark
+        self.outMark = outMark
+        markNote = nil
+        self.duration = timeline.duration
+        clock.duration = self.duration
+        time = playhead
+        clock.time = playhead
+        shuttleRate = 0
+        activeSegmentID = timeline.segments.first?.id
+    }
+
+    var testingEditTimeline: ProjectTimeline {
+        editTimeline
+    }
+
+    /// Test seam. Replaces the stored edit, including any trim stack.
+    func testingReplaceEditTimeline(_ replacement: ProjectTimeline) {
+        editTimeline = replacement
+        duration = timeline.duration
+        clock.duration = duration
     }
 
     func replayRetainedFrame() {
@@ -795,7 +901,7 @@ public final class PlayerModel {
     func editSnapshot() -> EditSnapshot? {
         guard phase == .ready, timeline.duration > 0 else { return nil }
         return EditSnapshot(
-            timeline: timeline,
+            timeline: editTimeline,
             streams: asset?.streams ?? [],
             preserveGOPs: preserveGOPs,
             trimAsset: asset,
@@ -1125,8 +1231,8 @@ public final class PlayerModel {
             }
             return
         }
-        timeline = ProjectTimeline.whole(url: openedURL, duration: seconds)
-        originalTimeline = timeline
+        editTimeline = ProjectTimeline.whole(url: openedURL, duration: seconds)
+        originalTimeline = editTimeline
         activeSegmentID = timeline.segments.first?.id
         duration = timeline.duration
         clock.duration = duration
@@ -1466,11 +1572,53 @@ public final class PlayerModel {
         editHistory.invalidateMarksIfChanged(from: before, to: MarkPair(inMark: inMark, outMark: outMark))
     }
 
+    /// One opened file. A second source, or no segments, cannot be trimmed.
+    private var singleOpenedSource: Bool {
+        guard let opened = openedURL else { return false }
+        var matched = false
+        for segment in editTimeline.segments {
+            if segment.sourceURL.path != opened.path { return false }
+            matched = true
+        }
+        return matched
+    }
+
+    /// Source keyframes. `snappedTrimRange` maps the ones that still lie on the visible timeline.
+    private func snappedTrimWindow() -> TimeRange? {
+        guard let inMark, let outMark else { return nil }
+        return editTimeline.snappedTrimRange(
+            inMark: inMark,
+            outMark: outMark,
+            keyframes: asset?.keyframes ?? [],
+            preserveGOPs: preserveGOPs
+        )
+    }
+
+    private func sourceTimeForPlayhead() -> TimeInterval {
+        editTimeline.visibleTimeToSourceTime(time) ?? time
+    }
+
+    /// Pauses on the source frame when it remains visible, otherwise the nearer boundary.
+    private func movePlayhead(toVisibleSource source: TimeInterval) {
+        let next = EditControlsState.visiblePlayhead(sourceTime: source, timeline: editTimeline)
+        duration = timeline.duration
+        clock.duration = duration
+        if duration > 0 {
+            seek(timeline: next, pausing: true)
+        } else {
+            time = 0
+            clock.time = 0
+            shuttleRate = 0
+            _ = clock.handle(.k)
+            engine.perform(.pause)
+        }
+    }
+
     private func currentEditState() -> EditState {
         EditState(
             marks: MarkPair(inMark: inMark, outMark: outMark),
             markNote: markNote,
-            timeline: timeline,
+            timeline: editTimeline,
             timelineEdited: timelineEdited,
             playhead: time
         )
@@ -1478,7 +1626,7 @@ public final class PlayerModel {
 
     /// Assigns the saved timeline before the pausing seek so the playhead maps through the restored spans.
     private func restoreTimelineEdit(_ saved: EditState) {
-        timeline = saved.timeline
+        editTimeline = saved.timeline
         timelineEdited = saved.timelineEdited
         inMark = saved.marks.inMark
         outMark = saved.marks.outMark
