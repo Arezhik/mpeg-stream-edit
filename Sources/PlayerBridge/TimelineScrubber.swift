@@ -1,4 +1,5 @@
 #if os(macOS)
+import MediaCore
 import SwiftUI
 
 struct TimelineScrubber: View {
@@ -19,11 +20,11 @@ struct TimelineScrubber: View {
                     Path(roundedRect: track, cornerRadius: 2),
                     with: .color(.white.opacity(0.16))
                 )
-                if let inMark, let outMark, span > 0 {
-                    let start = xPosition(min(inMark, outMark), span: span, width: size.width)
-                    let end = xPosition(max(inMark, outMark), span: span, width: size.width)
-                    let selection = CGRect(x: start, y: track.minY, width: max(1, end - start), height: track.height)
-                    context.fill(Path(selection), with: .color(Self.selection))
+                if span > 0, let selection = TimelineSelection.highlight(inMark: inMark, outMark: outMark, duration: span) {
+                    let start = xPosition(selection.start, span: span, width: size.width)
+                    let end = xPosition(selection.end, span: span, width: size.width)
+                    let band = CGRect(x: start, y: track.minY, width: max(1, end - start), height: track.height)
+                    context.fill(Path(band), with: .color(Self.selection))
                 }
                 if span > 0 {
                     var lastX = -2.0

@@ -549,7 +549,7 @@ private final class KeyTarget: @unchecked Sendable {
                 if command { return false }
             }
             guard playerKey, focus != .editableText,
-                  let action = Self.action(
+                  let action = PlayerKeyMap.action(
                     keyCode: keyCode,
                     characters: lowered,
                     repeated: repeated,
@@ -581,69 +581,6 @@ private final class KeyTarget: @unchecked Sendable {
         }
     }
 
-    private enum Action: Sendable {
-        case transport(TransportKey)
-        case fullscreen
-        case markIn
-        case markOut
-        case goToMark(MarkJumpEdge)
-        case cancelSelection
-        case extendSelection(SelectionDirection)
-        case repeatSelection
-    }
-
-    private static func action(
-        keyCode: UInt16,
-        characters: String?,
-        repeated: Bool,
-        option: Bool,
-        shift: Bool
-    ) -> Action? {
-        if option {
-            switch keyCode {
-            case 123: return repeated ? nil : .goToMark(.markIn)
-            case 124: return repeated ? nil : .goToMark(.markOut)
-            default: break
-            }
-            switch characters {
-            case "j": return repeated ? nil : .transport(.slowBackward)
-            case "l": return repeated ? nil : .transport(.slowForward)
-            default: break
-            }
-        }
-        if option, characters == "k" {
-            return repeated ? nil : .repeatSelection
-        }
-        if shift {
-            switch keyCode {
-            case 123: return .extendSelection(.backward)
-            case 124: return .extendSelection(.forward)
-            case 125: return .extendSelection(.forward)
-            case 126: return .extendSelection(.backward)
-            default: break
-            }
-        }
-        if let key = ArrowKeys.transport(keyCode) {
-            return .transport(key)
-        }
-        switch keyCode {
-        case 49: return repeated ? nil : .transport(.space)
-        case CutShortcut.deleteKeyCode, CutShortcut.forwardDeleteKeyCode:
-            return nil
-        case 7: return repeated ? nil : .cancelSelection
-        default: break
-        }
-        switch characters {
-        case "j": return repeated ? nil : .transport(.j)
-        case "k": return repeated ? nil : .transport(.k)
-        case "l": return repeated ? nil : .transport(.l)
-        case " ": return repeated ? nil : .transport(.space)
-        case "f": return repeated ? nil : .fullscreen
-        case "i": return repeated ? nil : .markIn
-        case "o": return repeated ? nil : .markOut
-        default: return nil
-        }
-    }
 }
 
 @MainActor

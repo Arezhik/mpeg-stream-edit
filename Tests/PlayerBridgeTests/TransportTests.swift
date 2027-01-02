@@ -284,6 +284,54 @@ final class TransportTests: XCTestCase {
         ))
     }
 
+    func testShiftIAndOGoToMarksAndPlainIOSetThem() {
+        XCTAssertEqual(
+            PlayerKeyMap.action(keyCode: 34, characters: "i", repeated: false, option: false, shift: true),
+            .goToMark(.markIn)
+        )
+        XCTAssertEqual(
+            PlayerKeyMap.action(keyCode: 31, characters: "o", repeated: false, option: false, shift: true),
+            .goToMark(.markOut)
+        )
+        XCTAssertNil(PlayerKeyMap.action(keyCode: 34, characters: "i", repeated: true, option: false, shift: true))
+        XCTAssertNil(PlayerKeyMap.action(keyCode: 31, characters: "o", repeated: true, option: false, shift: true))
+        XCTAssertEqual(
+            PlayerKeyMap.action(keyCode: 34, characters: "i", repeated: false, option: false, shift: false),
+            .markIn
+        )
+        XCTAssertEqual(
+            PlayerKeyMap.action(keyCode: 31, characters: "o", repeated: false, option: false, shift: false),
+            .markOut
+        )
+    }
+
+    func testOptionArrowsNoLongerGoToMarks() {
+        XCTAssertEqual(
+            PlayerKeyMap.action(keyCode: 123, characters: nil, repeated: false, option: true, shift: false),
+            .transport(.stepBack)
+        )
+        XCTAssertEqual(
+            PlayerKeyMap.action(keyCode: 124, characters: nil, repeated: false, option: true, shift: false),
+            .transport(.stepForward)
+        )
+        XCTAssertEqual(
+            PlayerKeyMap.action(keyCode: 123, characters: nil, repeated: false, option: false, shift: true),
+            .extendSelection(.backward)
+        )
+        XCTAssertEqual(
+            PlayerKeyMap.action(keyCode: 38, characters: "j", repeated: false, option: true, shift: false),
+            .transport(.slowBackward)
+        )
+        XCTAssertEqual(
+            PlayerKeyMap.action(keyCode: 37, characters: "l", repeated: false, option: true, shift: false),
+            .transport(.slowForward)
+        )
+        XCTAssertEqual(
+            PlayerKeyMap.action(keyCode: 40, characters: "k", repeated: false, option: true, shift: false),
+            .repeatSelection
+        )
+    }
+
     func testJumpMenusDoNothingWhileEditableTextIsFocused() {
         XCTAssertFalse(NavigationCommandGate.allowsTimelineJump(focus: .editableText))
         XCTAssertTrue(NavigationCommandGate.allowsTimelineJump(focus: .player))

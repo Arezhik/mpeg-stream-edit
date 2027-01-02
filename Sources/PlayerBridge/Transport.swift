@@ -231,6 +231,75 @@ public enum ArrowKeys {
     }
 }
 
+public enum PlayerKeyAction: Equatable, Sendable {
+    case transport(TransportKey)
+    case fullscreen
+    case markIn
+    case markOut
+    case goToMark(MarkJumpEdge)
+    case cancelSelection
+    case extendSelection(SelectionDirection)
+    case repeatSelection
+}
+
+/// Player key monitor mapping. ⇧I / ⇧O jump to marks. Plain I / O set them.
+/// ⌥← / ⌥→ are not mark jumps.
+public enum PlayerKeyMap {
+    public static func action(
+        keyCode: UInt16,
+        characters: String?,
+        repeated: Bool,
+        option: Bool,
+        shift: Bool
+    ) -> PlayerKeyAction? {
+        let characters = characters?.lowercased()
+        if option {
+            switch characters {
+            case "j": return repeated ? nil : .transport(.slowBackward)
+            case "l": return repeated ? nil : .transport(.slowForward)
+            default: break
+            }
+        }
+        if option, characters == "k" {
+            return repeated ? nil : .repeatSelection
+        }
+        if shift {
+            switch keyCode {
+            case 123: return .extendSelection(.backward)
+            case 124: return .extendSelection(.forward)
+            case 125: return .extendSelection(.forward)
+            case 126: return .extendSelection(.backward)
+            default: break
+            }
+            switch characters {
+            case "i": return repeated ? nil : .goToMark(.markIn)
+            case "o": return repeated ? nil : .goToMark(.markOut)
+            default: break
+            }
+        }
+        if let key = ArrowKeys.transport(keyCode) {
+            return .transport(key)
+        }
+        switch keyCode {
+        case 49: return repeated ? nil : .transport(.space)
+        case CutShortcut.deleteKeyCode, CutShortcut.forwardDeleteKeyCode:
+            return nil
+        case 7: return repeated ? nil : .cancelSelection
+        default: break
+        }
+        switch characters {
+        case "j": return repeated ? nil : .transport(.j)
+        case "k": return repeated ? nil : .transport(.k)
+        case "l": return repeated ? nil : .transport(.l)
+        case " ": return repeated ? nil : .transport(.space)
+        case "f": return repeated ? nil : .fullscreen
+        case "i": return repeated ? nil : .markIn
+        case "o": return repeated ? nil : .markOut
+        default: return nil
+        }
+    }
+}
+
 public enum TimelineJump {
     public static func target(
         current: TimeInterval,
