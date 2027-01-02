@@ -5,6 +5,7 @@ public enum EditAction: Equatable, Sendable {
     case markOut
     case cut
     case trim
+    case revertTrimming
     case revertAll
 }
 
@@ -71,6 +72,8 @@ public struct EditHistory: Equatable, Sendable {
             "Undo Cut"
         case .trim:
             "Undo Trim"
+        case .revertTrimming:
+            "Undo Revert Trimming"
         case .revertAll:
             "Undo Revert All Changes"
         case nil:
@@ -88,6 +91,8 @@ public struct EditHistory: Equatable, Sendable {
             "Redo Cut"
         case .trim:
             "Redo Trim"
+        case .revertTrimming:
+            "Redo Revert Trimming"
         case .revertAll:
             "Redo Revert All Changes"
         case nil:
@@ -150,9 +155,7 @@ public struct EditHistory: Equatable, Sendable {
 
     private static func seeksPlayhead(_ action: EditAction) -> Bool {
         switch action {
-        case .cut, .trim:
-            true
-        case .revertAll:
+        case .cut, .trim, .revertTrimming, .revertAll:
             true
         case .markIn, .markOut:
             false
@@ -168,6 +171,8 @@ public struct EditHistory: Equatable, Sendable {
             return before.timeline != after.timeline
         case .trim:
             guard before.marks.inMark != nil, before.marks.outMark != nil else { return false }
+            return before.timeline != after.timeline
+        case .revertTrimming:
             return before.timeline != after.timeline
         case .revertAll:
             return before.timeline != after.timeline

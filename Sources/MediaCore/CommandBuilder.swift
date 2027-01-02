@@ -64,7 +64,7 @@ public enum CommandBuilder {
         fps: Double = 29.97
     ) throws -> ExportPlan {
         if outputPath.isEmpty { throw ExportError.invalidOutput }
-        let timeline = trimmed(
+        let timeline = projectedTimeline(
             timeline,
             preset: preset,
             preserveGOPs: preserveGOPs,
@@ -86,6 +86,44 @@ public enum CommandBuilder {
         let ext = URL(fileURLWithPath: outputPath).pathExtension.lowercased()
         guard ["mp4", "m4v", "mov"].contains(ext) else { return nil }
         return "MPEG-2 stream copy into .\(ext) often fails. Use .mpg, .vob, or .ts."
+    }
+
+    /// Active trim first, then the Lossless Trim GOP adjustment, then clip so that adjustment cannot reveal hidden footage.
+    /// An empty trim stack keeps the previous export path.
+    static func projectedTimeline(
+        _ timeline: ProjectTimeline,
+        preset: ExportPreset,
+        preserveGOPs: Bool,
+        trimAsset: MediaAsset?,
+        fps: Double
+    ) -> ProjectTimeline {
+        let window = timeline.trimStack.last
+        let base = timeline.trimStack.isEmpty ? timeline : timeline.visibleTimeline
+        let adjusted = trimmed(
+            base,
+            preset: preset,
+            preserveGOPs: preserveGOPs,
+            trimAsset: trimAsset,
+            fps: fps
+        )
+        guard let window, !timeline.trimStack.isEmpty else { return adjusted }
+        return clipping(adjusted, to: window)
+    }
+
+    private static func clipping(_ timeline: ProjectTimeline, to window: TimeRange) -> ProjectTimeline {
+        var copy = timeline
+        copy.segments = timeline.segments.compactMap { segment in
+            let start = max(segment.inPoint, window.start)
+            let end = min(segment.outPoint, window.end)
+            guard end - start > sliver else { return nil }
+            return EditSegment(
+                id: segment.id,
+                sourceURL: segment.sourceURL,
+                inPoint: start,
+                outPoint: end
+            )
+        }
+        return copy
     }
 
     /// Lossless Trim uses the trim column of the Preserve GOPs table. Other presets export the timeline as stored.

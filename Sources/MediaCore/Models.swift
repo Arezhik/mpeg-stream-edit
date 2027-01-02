@@ -319,6 +319,23 @@ public enum TimecodeParser {
     }
 }
 
+/// Half-open source range [start, end), in seconds on the rebased source clock.
+public struct TimeRange: Hashable, Sendable {
+    public let start: TimeInterval
+    public let end: TimeInterval
+
+    public init(start: TimeInterval, end: TimeInterval) {
+        self.start = start
+        self.end = end
+    }
+
+    /// `end - start` when both ends are finite and the span is positive. Otherwise 0.
+    public var duration: TimeInterval {
+        guard start.isFinite, end.isFinite, end > start else { return 0 }
+        return end - start
+    }
+}
+
 /// Kept spans in play order. Timeline time is the concatenation of those spans.
 /// Segment in/out points stay in source time, so a second file that starts at
 /// timeline 00:10:00 still has its own source times.
@@ -330,6 +347,8 @@ public struct ProjectTimeline: Equatable, Sendable {
     public var fixTimecodeBreaks: Bool
     /// Preserve packet frames instead of dropping them when repairing timestamp jumps.
     public var preserveFramesOnTimecodeBreaks: Bool
+    /// Nested trims. The last range is the active window. Empty means the full edit.
+    public private(set) var trimStack: [TimeRange] = []
 
     public init(
         segments: [EditSegment] = [],
@@ -469,6 +488,143 @@ public struct ProjectTimeline: Equatable, Sendable {
         if next < 0 || remaining <= 0 { return 0 }
         if next > remaining { return remaining }
         return next
+    }
+
+    /// Source spans still in the edit, in play order.
+    public var keptSegments: [TimeRange] {
+        segments.compactMap { segment in
+            let range = TimeRange(start: segment.inPoint, end: segment.outPoint)
+            return range.duration > editSliver ? range : nil
+        }
+    }
+
+    /// Kept spans clipped to the active trim. The full edit when nothing is trimmed.
+    public var visibleSegments: [TimeRange] {
+        guard let window = trimStack.last else { return keptSegments }
+        return intersecting(keptSegments, window)
+    }
+
+    /// Timeline playback and export see. Segment IDs and settings stay. The copy has no trim stack.
+    public var visibleTimeline: ProjectTimeline {
+        guard !trimStack.isEmpty, let window = trimStack.last else { return self }
+        let pieces = segments.compactMap { segment -> EditSegment? in
+            let start = max(segment.inPoint, window.start)
+            let end = min(segment.outPoint, window.end)
+            guard end - start > editSliver else { return nil }
+            return EditSegment(
+                id: segment.id,
+                sourceURL: segment.sourceURL,
+                inPoint: start,
+                outPoint: end
+            )
+        }
+        return ProjectTimeline(
+            segments: pieces,
+            selectedStreamIndices: selectedStreamIndices,
+            fixTimecodeBreaks: fixTimecodeBreaks,
+            preserveFramesOnTimecodeBreaks: preserveFramesOnTimecodeBreaks
+        )
+    }
+
+    /// Pushes a source window. Rejects a no-op, an empty overlap, or a range outside the active trim.
+    @discardableResult
+    public mutating func trim(to range: TimeRange) -> Bool {
+        guard canTrim(to: range) else { return false }
+        trimStack.append(range)
+        return true
+    }
+
+    /// Pops one trim. Kept segments stay as they are.
+    @discardableResult
+    public mutating func undoTrim() -> Bool {
+        guard !trimStack.isEmpty else { return false }
+        trimStack.removeLast()
+        return true
+    }
+
+    /// Clears every trim. Kept segments stay as they are.
+    @discardableResult
+    public mutating func revertTrimming() -> Bool {
+        guard !trimStack.isEmpty else { return false }
+        trimStack.removeAll()
+        return true
+    }
+
+    /// Visible timeline time onto the source clock. Finite input is clamped to the visible duration.
+    /// An internal join lands on the start of the next visible span. The exact end lands on the last span's end.
+    public func visibleTimeToSourceTime(_ time: TimeInterval) -> TimeInterval? {
+        guard time.isFinite else { return nil }
+        let spans = visibleSegments
+        let total = spans.reduce(0.0) { $0 + $1.duration }
+        guard total > editSliver else { return nil }
+        let clamped = min(max(time, 0), total)
+        var cursor = 0.0
+        for (index, span) in spans.enumerated() {
+            let end = cursor + span.duration
+            let isLast = index == spans.count - 1
+            if clamped < end || (isLast && clamped <= end) {
+                let local = min(max(clamped, cursor), end) - cursor
+                return span.start + local
+            }
+            cursor = end
+        }
+        return nil
+    }
+
+    /// Source time onto the visible clock. Cut, hidden, and non-finite times are nil.
+    /// The end of the last visible span maps to the visible duration. An earlier end that borders a gap does not,
+    /// unless that instant is also the start of the next span.
+    public func sourceTimeToVisibleTime(_ time: TimeInterval) -> TimeInterval? {
+        guard time.isFinite else { return nil }
+        let spans = visibleSegments
+        guard !spans.isEmpty else { return nil }
+        var cursor = 0.0
+        for (index, span) in spans.enumerated() {
+            if time >= span.start && time < span.end {
+                return cursor + (time - span.start)
+            }
+            if index == spans.count - 1 && time == span.end {
+                return cursor + span.duration
+            }
+            cursor += span.duration
+        }
+        return nil
+    }
+
+    func canTrim(to range: TimeRange) -> Bool {
+        guard range.start.isFinite, range.end.isFinite else { return false }
+        guard range.end - range.start > editSliver else { return false }
+        if let active = trimStack.last {
+            guard range.start >= active.start - editSliver,
+                  range.end <= active.end + editSliver else { return false }
+            if abs(range.start - active.start) <= editSliver,
+               abs(range.end - active.end) <= editSliver {
+                return false
+            }
+        }
+        let projected = intersecting(keptSegments, range)
+        guard !projected.isEmpty else { return false }
+        if sameRanges(projected, visibleSegments) { return false }
+        return true
+    }
+
+    private func intersecting(_ ranges: [TimeRange], _ window: TimeRange) -> [TimeRange] {
+        ranges.compactMap { segment in
+            let start = max(segment.start, window.start)
+            let end = min(segment.end, window.end)
+            guard end - start > editSliver else { return nil }
+            return TimeRange(start: start, end: end)
+        }
+    }
+
+    private func sameRanges(_ lhs: [TimeRange], _ rhs: [TimeRange]) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        for (left, right) in zip(lhs, rhs) {
+            if abs(left.start - right.start) > editSliver || abs(left.end - right.end) > editSliver {
+                return false
+            }
+        }
+        return true
     }
 }
 

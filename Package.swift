@@ -31,7 +31,7 @@ let package = Package(
         ),
         .testTarget(
             name: "PlayerBridgeTests",
-            dependencies: ["PlayerBridge", "CMPV", "ProcessRunner"]
+            dependencies: ["PlayerBridge", "CMPV", "MediaCore", "ProcessRunner"]
         ),
     ]
 )

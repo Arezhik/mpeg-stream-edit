@@ -532,6 +532,215 @@ extension ProjectTimeline {
     }
 }
 
+extension ProjectTimeline {
+    /// Snaps visible-timeline marks onto GOP boundaries and returns the source window to push.
+    /// Preserve GOPs off keeps at most the selection. On keeps at least the selection, and never
+    /// leaves the current visible timeline. A mark already on a boundary stays there.
+    public func snappedTrimRange(
+        inMark: TimeInterval,
+        outMark: TimeInterval,
+        keyframes: [TimeInterval],
+        preserveGOPs: Bool
+    ) -> TimeRange? {
+        guard inMark.isFinite, outMark.isFinite else { return nil }
+        let spans = visibleSegments
+        let total = spans.reduce(0.0) { $0 + $1.duration }
+        guard total > editSliver else { return nil }
+        guard let boundaries = trimBoundaries(keyframes: keyframes, spans: spans, total: total) else {
+            return nil
+        }
+        let start = min(max(inMark, 0), total)
+        let end = min(max(outMark, 0), total)
+        guard end - start > editSliver else { return nil }
+
+        let snappedStart: TimeInterval
+        let snappedEnd: TimeInterval
+        if preserveGOPs {
+            guard let lower = lastBoundary(atOrBefore: start, boundaries),
+                  let upper = firstBoundary(atOrAfter: end, boundaries) else { return nil }
+            snappedStart = lower
+            snappedEnd = upper
+        } else {
+            guard let lower = firstBoundary(atOrAfter: start, boundaries),
+                  let upper = lastBoundary(atOrBefore: end, boundaries) else { return nil }
+            snappedStart = lower
+            snappedEnd = upper
+        }
+        guard snappedEnd - snappedStart > editSliver else { return nil }
+        if snappedStart <= editSliver && snappedEnd >= total - editSliver { return nil }
+        guard let source = sourceRange(coveringVisibleStart: snappedStart, end: snappedEnd, spans: spans) else {
+            return nil
+        }
+        guard canTrim(to: source) else { return nil }
+        return source
+    }
+
+    /// Removes a visible-timeline span from the kept edit. Footage outside the active trim stays.
+    /// Touching neighbors from the same file coalesce. A removed gap stays open. The trim stack is unchanged.
+    @discardableResult
+    public mutating func cutVisible(from start: TimeInterval, to end: TimeInterval) -> Bool {
+        guard start.isFinite, end.isFinite else { return false }
+        let visible = visibleTimeline
+        let total = visible.duration
+        var lower = min(start, end)
+        var upper = max(start, end)
+        if lower < 0 { lower = 0 }
+        if upper > total { upper = total }
+        guard upper - lower > editSliver else { return false }
+
+        var cuts: [TimeRange] = []
+        var cursor = 0.0
+        for segment in visible.segments {
+            let segStart = cursor
+            let segEnd = cursor + segment.duration
+            cursor = segEnd
+            let overlapStart = max(lower, segStart)
+            let overlapEnd = min(upper, segEnd)
+            guard overlapEnd - overlapStart > editSliver else { continue }
+            let srcStart = segment.inPoint + (overlapStart - segStart)
+            let srcEnd = segment.inPoint + (overlapEnd - segStart)
+            cuts.append(TimeRange(start: srcStart, end: srcEnd))
+        }
+        guard !cuts.isEmpty else { return false }
+
+        var next: [EditSegment] = []
+        for segment in segments {
+            var pieces = [segment]
+            for cut in cuts {
+                pieces = pieces.flatMap { subtracting($0, cut) }
+            }
+            next.append(contentsOf: pieces)
+        }
+        let coalesced = coalesceTouching(next)
+        guard !sameSegmentList(coalesced, segments) else { return false }
+        segments = coalesced
+        return true
+    }
+
+    private func trimBoundaries(
+        keyframes: [TimeInterval],
+        spans: [TimeRange],
+        total: TimeInterval
+    ) -> [TimeInterval]? {
+        var foundKeyframe = false
+        var bounds: [TimeInterval] = [0, total]
+        for key in keyframes where key.isFinite {
+            guard let visible = visibleTime(of: key, spans: spans, total: total) else { continue }
+            bounds.append(visible)
+            foundKeyframe = true
+        }
+        guard foundKeyframe else { return nil }
+        return uniqueSorted(bounds)
+    }
+
+    /// Visible time of a source keyframe that still lies on the visible timeline, including the final end.
+    private func visibleTime(of source: TimeInterval, spans: [TimeRange], total: TimeInterval) -> TimeInterval? {
+        var cursor = 0.0
+        for (index, span) in spans.enumerated() {
+            if source >= span.start && source < span.end {
+                return cursor + (source - span.start)
+            }
+            if index == spans.count - 1 && abs(source - span.end) <= editSliver {
+                return total
+            }
+            cursor += span.duration
+        }
+        return nil
+    }
+
+    private func sourceRange(
+        coveringVisibleStart start: TimeInterval,
+        end: TimeInterval,
+        spans: [TimeRange]
+    ) -> TimeRange? {
+        var cursor = 0.0
+        var sourceStart: TimeInterval?
+        var sourceEnd: TimeInterval?
+        for span in spans {
+            let segStart = cursor
+            let segEnd = cursor + span.duration
+            cursor = segEnd
+            let overlapStart = max(start, segStart)
+            let overlapEnd = min(end, segEnd)
+            guard overlapEnd - overlapStart > editSliver else { continue }
+            let srcStart = span.start + (overlapStart - segStart)
+            let srcEnd = span.start + (overlapEnd - segStart)
+            if sourceStart == nil { sourceStart = srcStart }
+            sourceEnd = srcEnd
+        }
+        guard let sourceStart, let sourceEnd, sourceEnd - sourceStart > editSliver else { return nil }
+        return TimeRange(start: sourceStart, end: sourceEnd)
+    }
+
+    private func firstBoundary(atOrAfter time: TimeInterval, _ boundaries: [TimeInterval]) -> TimeInterval? {
+        boundaries.first { $0 >= time - editSliver }
+    }
+
+    private func lastBoundary(atOrBefore time: TimeInterval, _ boundaries: [TimeInterval]) -> TimeInterval? {
+        boundaries.last { $0 <= time + editSliver }
+    }
+
+    private func uniqueSorted(_ values: [TimeInterval]) -> [TimeInterval] {
+        var result: [TimeInterval] = []
+        for value in values.filter(\.isFinite).sorted() {
+            if let last = result.last, abs(value - last) <= editSliver { continue }
+            result.append(value)
+        }
+        return result
+    }
+
+    private func subtracting(_ segment: EditSegment, _ cut: TimeRange) -> [EditSegment] {
+        let overlapStart = max(segment.inPoint, cut.start)
+        let overlapEnd = min(segment.outPoint, cut.end)
+        guard overlapEnd - overlapStart > editSliver else { return [segment] }
+        var pieces: [EditSegment] = []
+        if overlapStart - segment.inPoint > editSliver {
+            pieces.append(EditSegment(
+                sourceURL: segment.sourceURL,
+                inPoint: segment.inPoint,
+                outPoint: overlapStart
+            ))
+        }
+        if segment.outPoint - overlapEnd > editSliver {
+            pieces.append(EditSegment(
+                sourceURL: segment.sourceURL,
+                inPoint: overlapEnd,
+                outPoint: segment.outPoint
+            ))
+        }
+        return pieces
+    }
+
+    private func coalesceTouching(_ incoming: [EditSegment]) -> [EditSegment] {
+        var result: [EditSegment] = []
+        for segment in incoming {
+            if let last = result.last,
+               last.sourceURL.path == segment.sourceURL.path,
+               abs(last.outPoint - segment.inPoint) <= editSliver {
+                result[result.count - 1] = EditSegment(
+                    id: last.id,
+                    sourceURL: last.sourceURL,
+                    inPoint: last.inPoint,
+                    outPoint: max(last.outPoint, segment.outPoint)
+                )
+            } else {
+                result.append(segment)
+            }
+        }
+        return result
+    }
+
+    private func sameSegmentList(_ lhs: [EditSegment], _ rhs: [EditSegment]) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        for (left, right) in zip(lhs, rhs) {
+            if left.sourceURL.path != right.sourceURL.path { return false }
+            if abs(left.inPoint - right.inPoint) > editSliver { return false }
+            if abs(left.outPoint - right.outPoint) > editSliver { return false }
+        }
+        return true
+    }
+}
+
 private struct PlacedSegment {
     var index: Int
     var segment: EditSegment
