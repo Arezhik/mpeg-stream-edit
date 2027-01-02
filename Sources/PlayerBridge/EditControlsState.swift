@@ -1,4 +1,5 @@
 import Foundation
+import MediaCore
 
 public struct EditControlsState: Equatable, Sendable {
     public static func canMark(isReady: Bool, duration: TimeInterval) -> Bool {
@@ -12,12 +13,17 @@ public struct EditControlsState: Equatable, Sendable {
         outMark: TimeInterval?,
         cutRangeAvailable: Bool = true
     ) -> Bool {
-        guard canMark(isReady: isReady, duration: duration),
-              let inMark,
-              let outMark else {
+        guard canMark(isReady: isReady, duration: duration), cutRangeAvailable else {
             return false
         }
-        return inMark < outMark && cutRangeAvailable
+        switch (inMark, outMark) {
+        case let (inMark?, outMark?):
+            return inMark < outMark
+        case (nil, nil):
+            return false
+        default:
+            return TimelineSelection.range(inMark: inMark, outMark: outMark, duration: duration) != nil
+        }
     }
 
     public static func markInHelp(canMark: Bool) -> String {
@@ -38,6 +44,6 @@ public struct EditControlsState: Equatable, Sendable {
         if !canMark {
             return "No file open"
         }
-        return "Set In and Out to cut"
+        return "Set In or Out to cut"
     }
 }

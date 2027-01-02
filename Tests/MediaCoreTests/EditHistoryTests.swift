@@ -89,7 +89,7 @@ final class EditHistoryTests: XCTestCase {
         XCTAssertFalse(history.record(action: .markOut, before: same, after: same))
         XCTAssertEqual(history.undoMenuTitle, "Undo Cut")
 
-        let missing = state(marks: MarkPair(inMark: nil, outMark: 4), timeline: original, playhead: 3)
+        let missing = state(marks: MarkPair(inMark: nil, outMark: nil), timeline: original, playhead: 3)
         var untouched = original
         untouched.remove(from: 1, to: 2)
         let missingAfter = state(
@@ -196,6 +196,73 @@ final class EditHistoryTests: XCTestCase {
         XCTAssertEqual(restored?.state.playhead, 2)
         XCTAssertNotEqual(restored?.state.marks.inMark, bounds?.start)
         XCTAssertNotEqual(restored?.state.marks.outMark, bounds?.end)
+    }
+
+    func testSingleMarkCutIsRecordedAndUndoRedoRestoresTheMark() {
+        let original = ProjectTimeline.whole(url: file, duration: 10)
+        var tail = original
+        tail.remove(from: 6, to: 10)
+        let beforeIn = state(
+            marks: MarkPair(inMark: 6, outMark: nil),
+            markNote: "tail",
+            timeline: original,
+            playhead: 7
+        )
+        let afterIn = state(
+            marks: MarkPair(inMark: nil, outMark: nil),
+            timeline: tail,
+            timelineEdited: true,
+            playhead: 6
+        )
+
+        var history = EditHistory()
+        XCTAssertTrue(history.record(action: .cut, before: beforeIn, after: afterIn))
+        XCTAssertEqual(history.undoMenuTitle, "Undo Cut")
+        XCTAssertTrue(history.seeksPlayhead)
+
+        let restored = history.undo()
+        XCTAssertEqual(restored?.action, .cut)
+        XCTAssertEqual(restored?.seeksPlayhead, true)
+        XCTAssertEqual(restored?.state.timeline, original)
+        XCTAssertEqual(restored?.state.marks.inMark, 6)
+        XCTAssertNil(restored?.state.marks.outMark)
+        XCTAssertEqual(restored?.state.markNote, "tail")
+        XCTAssertEqual(restored?.state.playhead, 7)
+        XCTAssertTrue(history.canRedo)
+        XCTAssertEqual(history.redoMenuTitle, "Redo Cut")
+
+        let redone = history.redo()
+        XCTAssertEqual(redone?.state.timeline, tail)
+        XCTAssertNil(redone?.state.marks.inMark)
+        XCTAssertNil(redone?.state.marks.outMark)
+        XCTAssertEqual(redone?.seeksPlayhead, true)
+        XCTAssertEqual(history.undoMenuTitle, "Undo Cut")
+
+        var head = original
+        head.remove(from: 0, to: 3)
+        let beforeOut = state(
+            marks: MarkPair(inMark: nil, outMark: 3),
+            markNote: "head",
+            timeline: original,
+            playhead: 1
+        )
+        let afterOut = state(
+            marks: MarkPair(inMark: nil, outMark: nil),
+            timeline: head,
+            timelineEdited: true,
+            playhead: 0
+        )
+        var outHistory = EditHistory()
+        XCTAssertTrue(outHistory.record(action: .cut, before: beforeOut, after: afterOut))
+        let restoredOut = outHistory.undo()
+        XCTAssertEqual(restoredOut?.state.marks.outMark, 3)
+        XCTAssertNil(restoredOut?.state.marks.inMark)
+        XCTAssertEqual(restoredOut?.state.markNote, "head")
+        XCTAssertEqual(restoredOut?.state.timeline, original)
+        XCTAssertEqual(outHistory.redo()?.state.timeline, head)
+
+        let onlyOut = state(marks: MarkPair(inMark: nil, outMark: 3), timeline: original, playhead: 1)
+        XCTAssertFalse(outHistory.record(action: .trim, before: onlyOut, after: afterOut))
     }
 
     func testTwoCutsUndoReturnsTheStateAfterTheFirstCut() {

@@ -58,12 +58,18 @@ struct MPEGStreamEditApp: App {
                 Button("Mark Out") { model.setOutAtPlayhead() }
                     .disabled(!model.canMark)
                     .accessibilityIdentifier("mpegStreamEdit.menu.markOut")
-                Button("Go to In") { model.goToMark(.markIn) }
-                    .keyboardShortcut(.leftArrow, modifiers: [.option])
+                Button("Go to In") {
+                    guard NavigationCommandGate.allowsTimelineJump(focus: cutFocus.focus) else { return }
+                    model.goToMark(.markIn)
+                }
+                    .keyboardShortcut("i", modifiers: [.shift])
                     .disabled(model.inMark == nil)
                     .accessibilityIdentifier("mpegStreamEdit.menu.goToIn")
-                Button("Go to Out") { model.goToMark(.markOut) }
-                    .keyboardShortcut(.rightArrow, modifiers: [.option])
+                Button("Go to Out") {
+                    guard NavigationCommandGate.allowsTimelineJump(focus: cutFocus.focus) else { return }
+                    model.goToMark(.markOut)
+                }
+                    .keyboardShortcut("o", modifiers: [.shift])
                     .disabled(model.outMark == nil)
                     .accessibilityIdentifier("mpegStreamEdit.menu.goToOut")
                 Button("Back 60 Seconds") {

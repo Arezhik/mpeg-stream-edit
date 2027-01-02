@@ -203,22 +203,31 @@ public final class PlayerModel {
         )
     }
 
-    /// Preserve GOPs is on, both marks are set, and the inward GOP range is empty.
+    /// Preserve GOPs is on, at least one mark is set, and the inward range is empty.
     private var preserveGOPsBlocksCut: Bool {
-        guard preserveGOPs, canMark, let start = inMark, let end = outMark, start < end else { return false }
+        guard preserveGOPs, canMark else { return false }
+        guard EditControlsState.canCut(
+            isReady: true,
+            duration: duration,
+            inMark: inMark,
+            outMark: outMark
+        ) else { return false }
         return resolvedCutRange() == nil
     }
 
     private func resolvedCutRange() -> CutRange? {
-        guard let start = inMark, let end = outMark, start < end else { return nil }
-        guard let asset else { return CutRange(start: start, end: end) }
-        return timeline.editBounds(
-            inMark: start,
-            outMark: end,
+        guard let asset else {
+            guard let span = TimelineSelection.range(inMark: inMark, outMark: outMark, duration: duration) else {
+                return nil
+            }
+            return CutRange(start: span.start, end: span.end)
+        }
+        return timeline.resolvedCutBounds(
+            inMark: inMark,
+            outMark: outMark,
             asset: asset,
             fps: fps,
-            preserveGOPs: preserveGOPs,
-            operation: .cut
+            preserveGOPs: preserveGOPs
         )
     }
 
@@ -498,6 +507,8 @@ public final class PlayerModel {
 
     public func goToMark(_ edge: MarkJumpEdge) {
         guard let target = MarkJumpTarget.time(edge: edge, inMark: inMark, outMark: outMark) else { return }
+        let name = edge == .markIn ? "goToIn" : "goToOut"
+        guard navigationOnce.shouldRun(name, now: ProcessInfo.processInfo.systemUptime) else { return }
         seek(timeline: target, pausing: true)
     }
 
@@ -594,23 +605,7 @@ public final class PlayerModel {
     }
 
     public func deleteSelection() {
-        guard let start = inMark, let end = outMark else { return }
-        let bounds: CutRange
-        if let asset {
-            guard let expanded = timeline.cutBounds(
-                inMark: start,
-                outMark: end,
-                asset: asset,
-                fps: fps,
-                preserveGOPs: preserveGOPs
-            ) else {
-                return
-            }
-            bounds = expanded
-        } else {
-            guard start < end else { return }
-            bounds = CutRange(start: start, end: end)
-        }
+        guard let bounds = resolvedCutRange() else { return }
         let next = timeline.playhead(afterRemovingFrom: bounds.start, to: bounds.end, was: time)
         let beforeEdit = currentEditState()
         let before = timeline

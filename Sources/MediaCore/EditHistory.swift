@@ -163,7 +163,10 @@ public struct EditHistory: Equatable, Sendable {
         switch action {
         case .markIn, .markOut:
             return before.marks != after.marks
-        case .cut, .trim:
+        case .cut:
+            guard before.marks.inMark != nil || before.marks.outMark != nil else { return false }
+            return before.timeline != after.timeline
+        case .trim:
             guard before.marks.inMark != nil, before.marks.outMark != nil else { return false }
             return before.timeline != after.timeline
         case .revertAll:

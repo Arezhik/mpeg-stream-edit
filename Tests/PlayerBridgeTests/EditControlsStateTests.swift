@@ -11,8 +11,8 @@ final class EditControlsStateTests: XCTestCase {
     func testCanCutRequiresReadyFileAndOrderedMarks() {
         XCTAssertFalse(EditControlsState.canCut(isReady: false, duration: 0, inMark: nil, outMark: nil))
         XCTAssertFalse(EditControlsState.canCut(isReady: true, duration: 10, inMark: nil, outMark: nil))
-        XCTAssertFalse(EditControlsState.canCut(isReady: true, duration: 10, inMark: 1, outMark: nil))
-        XCTAssertFalse(EditControlsState.canCut(isReady: true, duration: 10, inMark: nil, outMark: 4))
+        XCTAssertTrue(EditControlsState.canCut(isReady: true, duration: 10, inMark: 1, outMark: nil))
+        XCTAssertTrue(EditControlsState.canCut(isReady: true, duration: 10, inMark: nil, outMark: 4))
         XCTAssertFalse(EditControlsState.canCut(isReady: true, duration: 10, inMark: 2, outMark: 2))
         XCTAssertFalse(EditControlsState.canCut(isReady: true, duration: 10, inMark: 5, outMark: 2))
         XCTAssertTrue(EditControlsState.canCut(isReady: true, duration: 10, inMark: 1, outMark: 4))
@@ -26,7 +26,28 @@ final class EditControlsStateTests: XCTestCase {
         XCTAssertEqual(EditControlsState.markOutHelp(canMark: false), "No file open")
         XCTAssertEqual(EditControlsState.cutHelp(canMark: true, canCut: true), "Cut (⌘X)")
         XCTAssertEqual(EditControlsState.cutHelp(canMark: false, canCut: false), "No file open")
-        XCTAssertEqual(EditControlsState.cutHelp(canMark: true, canCut: false), "Set In and Out to cut")
+        XCTAssertEqual(EditControlsState.cutHelp(canMark: true, canCut: false), "Set In or Out to cut")
+    }
+
+    func testCanCutRejectsAnEmptySingleMark() {
+        XCTAssertFalse(EditControlsState.canCut(isReady: true, duration: 10, inMark: 10, outMark: nil))
+        XCTAssertFalse(EditControlsState.canCut(isReady: true, duration: 10, inMark: nil, outMark: 0))
+        XCTAssertFalse(EditControlsState.canCut(isReady: false, duration: 10, inMark: 1, outMark: nil))
+        XCTAssertFalse(EditControlsState.canCut(isReady: false, duration: 10, inMark: nil, outMark: 4))
+        XCTAssertFalse(EditControlsState.canCut(
+            isReady: true,
+            duration: 10,
+            inMark: 1,
+            outMark: nil,
+            cutRangeAvailable: false
+        ))
+        XCTAssertFalse(EditControlsState.canCut(
+            isReady: true,
+            duration: 10,
+            inMark: nil,
+            outMark: 4,
+            cutRangeAvailable: false
+        ))
     }
 
     func testCutIsDisabledWhenTheInwardRangeIsEmpty() {

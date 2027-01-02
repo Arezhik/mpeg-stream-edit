@@ -318,6 +318,155 @@ final class TimelineFollowTests: XCTestCase {
         XCTAssertEqual(outward?.end ?? -1, 8.0, accuracy: 0.0001)
     }
 
+    func testSelectionHighlightExtendsASingleMarkToTheTimelineEdge() {
+        let both = TimelineSelection.highlight(inMark: 2, outMark: 6, duration: 10)
+        XCTAssertEqual(both?.start, 2)
+        XCTAssertEqual(both?.end, 6)
+
+        let reversed = TimelineSelection.highlight(inMark: 6, outMark: 2, duration: 10)
+        XCTAssertEqual(reversed?.start, 2)
+        XCTAssertEqual(reversed?.end, 6)
+
+        let inOnly = TimelineSelection.highlight(inMark: 2, outMark: nil, duration: 10)
+        XCTAssertEqual(inOnly?.start, 2)
+        XCTAssertEqual(inOnly?.end, 10)
+
+        let outOnly = TimelineSelection.highlight(inMark: nil, outMark: 4, duration: 10)
+        XCTAssertEqual(outOnly?.start, 0)
+        XCTAssertEqual(outOnly?.end, 4)
+
+        XCTAssertNil(TimelineSelection.highlight(inMark: nil, outMark: nil, duration: 10))
+        XCTAssertNil(TimelineSelection.highlight(inMark: 10, outMark: nil, duration: 10))
+        XCTAssertNil(TimelineSelection.highlight(inMark: nil, outMark: 0, duration: 10))
+        XCTAssertNil(TimelineSelection.range(inMark: nil, outMark: nil, duration: 10))
+        XCTAssertEqual(TimelineSelection.range(inMark: 2, outMark: nil, duration: 10)?.end, 10)
+        XCTAssertNil(TimelineSelection.range(inMark: 6, outMark: 2, duration: 10))
+    }
+
+    func testSingleMarkCutBoundsFollowPreserveGOPsOnTheMarkedEdgeOnly() {
+        let timeline = ProjectTimeline.whole(url: file, duration: 10)
+        let clip = asset(keys: [0, 2.4, 4.8, 7.2])
+        let fps = 25.0
+
+        let inOff = timeline.resolvedCutBounds(
+            inMark: 8, outMark: nil, asset: clip, fps: fps, preserveGOPs: false
+        )
+        XCTAssertEqual(inOff?.start ?? -1, 7.2, accuracy: 0.0001)
+        XCTAssertEqual(inOff?.end ?? -1, 10, accuracy: 0.0001)
+
+        let inOnEmpty = timeline.resolvedCutBounds(
+            inMark: 8, outMark: nil, asset: clip, fps: fps, preserveGOPs: true
+        )
+        XCTAssertNil(inOnEmpty)
+
+        let inOn = timeline.resolvedCutBounds(
+            inMark: 6, outMark: nil, asset: clip, fps: fps, preserveGOPs: true
+        )
+        XCTAssertEqual(inOn?.start ?? -1, 7.2, accuracy: 0.0001)
+        XCTAssertEqual(inOn?.end ?? -1, 10, accuracy: 0.0001)
+
+        let inOffWide = timeline.resolvedCutBounds(
+            inMark: 6, outMark: nil, asset: clip, fps: fps, preserveGOPs: false
+        )
+        XCTAssertEqual(inOffWide?.start ?? -1, 4.8, accuracy: 0.0001)
+        XCTAssertEqual(inOffWide?.end ?? -1, 10, accuracy: 0.0001)
+
+        let onKey = timeline.resolvedCutBounds(
+            inMark: 7.2, outMark: nil, asset: clip, fps: fps, preserveGOPs: false
+        )
+        let onKeyPreserved = timeline.resolvedCutBounds(
+            inMark: 7.2, outMark: nil, asset: clip, fps: fps, preserveGOPs: true
+        )
+        XCTAssertEqual(onKey?.start ?? -1, 7.2, accuracy: 0.0001)
+        XCTAssertEqual(onKey?.end ?? -1, 10, accuracy: 0.0001)
+        XCTAssertEqual(onKeyPreserved, onKey)
+
+        let outOff = timeline.resolvedCutBounds(
+            inMark: nil, outMark: 3, asset: clip, fps: fps, preserveGOPs: false
+        )
+        XCTAssertEqual(outOff?.start ?? -1, 0, accuracy: 0.0001)
+        XCTAssertEqual(outOff?.end ?? -1, 4.8, accuracy: 0.0001)
+
+        let outOn = timeline.resolvedCutBounds(
+            inMark: nil, outMark: 3, asset: clip, fps: fps, preserveGOPs: true
+        )
+        XCTAssertEqual(outOn?.start ?? -1, 0, accuracy: 0.0001)
+        XCTAssertEqual(outOn?.end ?? -1, 2.4, accuracy: 0.0001)
+
+        let outOnKey = timeline.resolvedCutBounds(
+            inMark: nil, outMark: 4.8, asset: clip, fps: fps, preserveGOPs: false
+        )
+        let outOnKeyPreserved = timeline.resolvedCutBounds(
+            inMark: nil, outMark: 4.8, asset: clip, fps: fps, preserveGOPs: true
+        )
+        XCTAssertEqual(outOnKey?.start ?? -1, 0, accuracy: 0.0001)
+        XCTAssertEqual(outOnKey?.end ?? -1, 4.8, accuracy: 0.0001)
+        XCTAssertEqual(outOnKeyPreserved, outOnKey)
+
+        let beforeFirst = asset(keys: [2.4, 4.8, 7.2])
+        XCTAssertNil(timeline.resolvedCutBounds(
+            inMark: nil, outMark: 1, asset: beforeFirst, fps: fps, preserveGOPs: true
+        ))
+        XCTAssertNil(timeline.resolvedCutBounds(
+            inMark: nil, outMark: 1, asset: clip, fps: fps, preserveGOPs: true
+        ))
+        let headWithoutZero = timeline.resolvedCutBounds(
+            inMark: nil, outMark: 3, asset: beforeFirst, fps: fps, preserveGOPs: true
+        )
+        XCTAssertEqual(headWithoutZero?.start ?? -1, 0, accuracy: 0.0001)
+        XCTAssertEqual(headWithoutZero?.end ?? -1, 2.4, accuracy: 0.0001)
+
+        let bothOff = timeline.cutBounds(inMark: 3, outMark: 6, asset: clip, fps: fps, preserveGOPs: false)
+        let bothResolved = timeline.resolvedCutBounds(
+            inMark: 3, outMark: 6, asset: clip, fps: fps, preserveGOPs: false
+        )
+        XCTAssertEqual(bothResolved, bothOff)
+        XCTAssertNil(timeline.resolvedCutBounds(
+            inMark: 3, outMark: 6, asset: clip, fps: fps, preserveGOPs: true
+        ))
+        XCTAssertNil(timeline.resolvedCutBounds(
+            inMark: nil, outMark: nil, asset: clip, fps: fps, preserveGOPs: false
+        ))
+    }
+
+    func testInOnlyCutRemovesTheTailIncludingTheLastFrame() {
+        let timeline = ProjectTimeline.whole(url: file, duration: 10)
+        let clip = asset(keys: [0, 2.4, 4.8, 7.2])
+        let bounds = timeline.resolvedCutBounds(
+            inMark: 8, outMark: nil, asset: clip, fps: 25, preserveGOPs: false
+        )
+        var cut = timeline
+        cut.remove(from: bounds?.start ?? 0, to: bounds?.end ?? 0)
+        XCTAssertEqual(cut.duration, 7.2, accuracy: 0.0001)
+        XCTAssertEqual(cut.segments.count, 1)
+        XCTAssertEqual(cut.segments[0].inPoint, 0, accuracy: 0.0001)
+        XCTAssertEqual(cut.segments[0].outPoint, 7.2, accuracy: 0.0001)
+    }
+
+    func testInOnlyCutAfterAnEarlierCutUsesTimelineTime() {
+        var timeline = ProjectTimeline.whole(url: file, duration: 10)
+        timeline.remove(from: 2, to: 4)
+        XCTAssertEqual(timeline.duration, 8, accuracy: 0.0001)
+        let clip = asset(keys: [0, 1, 2.5, 4, 6, 8], duration: 10)
+
+        let widened = timeline.resolvedCutBounds(
+            inMark: 5, outMark: nil, asset: clip, fps: 10, preserveGOPs: false
+        )
+        XCTAssertEqual(widened?.start ?? -1, 4, accuracy: 0.0001)
+        XCTAssertEqual(widened?.end ?? -1, 8, accuracy: 0.0001)
+
+        var removed = timeline
+        removed.remove(from: widened?.start ?? 0, to: widened?.end ?? 0)
+        XCTAssertEqual(removed.duration, 4, accuracy: 0.0001)
+        XCTAssertEqual(removed.segments.last?.outPoint ?? -1, 6, accuracy: 0.0001)
+
+        let preserved = timeline.resolvedCutBounds(
+            inMark: 5, outMark: nil, asset: clip, fps: 10, preserveGOPs: true
+        )
+        XCTAssertEqual(preserved?.start ?? -1, 6, accuracy: 0.0001)
+        XCTAssertEqual(preserved?.end ?? -1, 8, accuracy: 0.0001)
+    }
+
     func testCutBoundsAfterAnEarlierCutLeavesStoredMarksAlone() {
         let timeline = cutMiddle()
         let storedIn = 2.1

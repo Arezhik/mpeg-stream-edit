@@ -1,5 +1,62 @@
 import Foundation
 
+/// Highlight and pre-snap cut span for one or two marks.
+public struct TimelineSelection: Equatable, Sendable {
+    public var start: TimeInterval
+    public var end: TimeInterval
+
+    public init(start: TimeInterval, end: TimeInterval) {
+        self.start = start
+        self.end = end
+    }
+
+    /// Drawn selection. Both marks use the interval between them.
+    /// In-only runs to `duration`. Out-only starts at 0. Nil when that span is empty.
+    public static func highlight(
+        inMark: TimeInterval?,
+        outMark: TimeInterval?,
+        duration: TimeInterval
+    ) -> TimelineSelection? {
+        guard duration > 0 else { return nil }
+        if let inMark, let outMark {
+            let lower = min(max(min(inMark, outMark), 0), duration)
+            let upper = min(max(max(inMark, outMark), 0), duration)
+            return TimelineSelection(start: lower, end: upper)
+        }
+        return range(inMark: inMark, outMark: outMark, duration: duration)
+    }
+
+    /// Cut span before GOP snapping. Nil when a mark is missing on both sides,
+    /// the pair is reversed or empty, or a single mark sits on the file edge.
+    public static func range(
+        inMark: TimeInterval?,
+        outMark: TimeInterval?,
+        duration: TimeInterval
+    ) -> TimelineSelection? {
+        guard duration > editSliver else { return nil }
+        let start: TimeInterval
+        let end: TimeInterval
+        switch (inMark, outMark) {
+        case let (markIn?, markOut?):
+            guard markOut - markIn > editSliver else { return nil }
+            start = markIn
+            end = markOut
+        case let (markIn?, nil):
+            start = markIn
+            end = duration
+        case let (nil, markOut?):
+            start = 0
+            end = markOut
+        case (nil, nil):
+            return nil
+        }
+        let lower = min(max(start, 0), duration)
+        let upper = min(max(end, 0), duration)
+        guard upper - lower > editSliver else { return nil }
+        return TimelineSelection(start: lower, end: upper)
+    }
+}
+
 public enum MarkEdge: Equatable, Sendable {
     case markIn
     case markOut
@@ -168,6 +225,53 @@ extension ProjectTimeline {
         }
     }
 
+    /// One mark uses the file edge on the open side, and that edge does not snap.
+    /// In-only therefore ends at `duration`, including the last frame.
+    /// Both marks delegate to `cutBounds`. Nil when the snapped span is empty.
+    public func resolvedCutBounds(
+        inMark: TimeInterval?,
+        outMark: TimeInterval?,
+        asset: MediaAsset,
+        fps: Double,
+        preserveGOPs: Bool
+    ) -> CutRange? {
+        if let inMark, let outMark {
+            return cutBounds(
+                inMark: inMark,
+                outMark: outMark,
+                asset: asset,
+                fps: fps,
+                preserveGOPs: preserveGOPs
+            )
+        }
+        guard let implied = TimelineSelection.range(inMark: inMark, outMark: outMark, duration: duration) else {
+            return nil
+        }
+        if let inMark {
+            let start: TimeInterval
+            if preserveGOPs {
+                guard let snapped = keyframeAtOrAfter(inMark, asset: asset) else { return nil }
+                start = snapped
+            } else {
+                start = snapMark(at: inMark, direction: .backward, asset: asset, fps: fps).timelineTime
+            }
+            guard implied.end - start > editSliver else { return nil }
+            return CutRange(start: start, end: implied.end)
+        }
+        if let outMark {
+            let end: TimeInterval
+            if preserveGOPs {
+                guard let snapped = keyframeAtOrBefore(outMark, asset: asset) else { return nil }
+                end = snapped
+            } else {
+                end = snapMark(at: outMark, direction: .forward, asset: asset, fps: fps).timelineTime
+            }
+            guard end - implied.start > editSliver else { return nil }
+            return CutRange(start: implied.start, end: end)
+        }
+        return nil
+    }
+
     /// Cut while Preserve GOPs is off expands outward. Preserve GOPs on shrinks inward.
     /// A mark already on a keyframe stays. No keyframe in that direction leaves that edge.
     /// The stored marks passed in are not changed. Nil when In is not before Out,
@@ -264,6 +368,16 @@ extension ProjectTimeline {
         if sawPiece { return fallback }
         if duration <= 0 { return 0 }
         return min(max(rebasedSourceTime, 0), duration)
+    }
+
+    private func keyframeAtOrAfter(_ timelineTime: TimeInterval, asset: MediaAsset) -> TimeInterval? {
+        let keys = keyframeTimes(sourceURL: asset.url, keyframes: asset.keyframes)
+        return keys.first(where: { $0 >= timelineTime - editSliver })
+    }
+
+    private func keyframeAtOrBefore(_ timelineTime: TimeInterval, asset: MediaAsset) -> TimeInterval? {
+        let keys = keyframeTimes(sourceURL: asset.url, keyframes: asset.keyframes)
+        return keys.last(where: { $0 <= timelineTime + editSliver })
     }
 
     private func inwardBounds(inMark: TimeInterval, outMark: TimeInterval, asset: MediaAsset) -> CutRange? {
