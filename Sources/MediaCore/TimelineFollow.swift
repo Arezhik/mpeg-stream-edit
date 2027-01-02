@@ -314,7 +314,12 @@ extension ProjectTimeline {
             guard end - start > editSliver else { return nil }
             return CutRange(start: start, end: end)
         }
-        return inwardBounds(inMark: inMark, outMark: outMark, asset: asset)
+        return inwardBounds(
+            inMark: inMark,
+            outMark: outMark,
+            asset: asset,
+            honorFileEnd: operation == .trim
+        )
     }
 
     /// Lossless Trim edges for the kept spans. Playback stays on `self`.
@@ -380,10 +385,22 @@ extension ProjectTimeline {
         return keys.last(where: { $0 <= timelineTime + editSliver })
     }
 
-    private func inwardBounds(inMark: TimeInterval, outMark: TimeInterval, asset: MediaAsset) -> CutRange? {
+    private func inwardBounds(
+        inMark: TimeInterval,
+        outMark: TimeInterval,
+        asset: MediaAsset,
+        honorFileEnd: Bool
+    ) -> CutRange? {
         let keys = keyframeTimes(sourceURL: asset.url, keyframes: asset.keyframes)
-        guard let start = keys.first(where: { $0 >= inMark - editSliver }),
-              let end = keys.last(where: { $0 <= outMark + editSliver }) else {
+        guard let start = keys.first(where: { $0 >= inMark - editSliver }) else { return nil }
+        // A trim that already ends at the file keeps the last GOP. The next keyframe
+        // does not exist, and snapping inward would drop every frame after the last one.
+        let end: TimeInterval
+        if honorFileEnd, let fileEnd = asset.duration, outMark >= fileEnd - editSliver {
+            end = outMark
+        } else if let snapped = keys.last(where: { $0 <= outMark + editSliver }) {
+            end = snapped
+        } else {
             return nil
         }
         guard end - start > editSliver else { return nil }

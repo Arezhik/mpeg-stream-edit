@@ -229,9 +229,13 @@ final class MediaCoreTests: XCTestCase {
 
         let whole = ProjectTimeline.whole(url: url, duration: 10)
         let trimmed = whole.applyingTrimBounds(asset: clip, fps: 25, preserveGOPs: false)
-        XCTAssertEqual(trimmed.duration, 7.2, accuracy: 0.0001)
+        XCTAssertEqual(trimmed.duration, 10, accuracy: 0.0001)
         let kept = whole.applyingTrimBounds(asset: clip, fps: 25, preserveGOPs: true)
         XCTAssertEqual(kept.duration, 10, accuracy: 0.0001)
+        let mid = ProjectTimeline(segments: [segment("/in.mpg", 0, 8.5)])
+        let snapped = mid.applyingTrimBounds(asset: clip, fps: 25, preserveGOPs: false)
+        XCTAssertEqual(snapped.duration, 7.2, accuracy: 0.0001)
+        XCTAssertEqual(snapped.segments.first?.outPoint, 7.2)
     }
 
     func testLosslessTrimCopiesVideoAndAudioForTheWholeKeep() throws {
