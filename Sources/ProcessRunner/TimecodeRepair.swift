@@ -111,6 +111,56 @@ public enum TimecodeRepair {
         return kept
     }
 
+    /// Same range as `droppingPackets`, but a packet with no PTS stays.
+    /// `packets` are in file order. Positions refer to `data`.
+    public static func droppingVideoPackets(
+        data: Data,
+        packets: [(pts: TimeInterval?, position: Int64, size: Int64)],
+        from: TimeInterval,
+        until: TimeInterval
+    ) -> Data {
+        var kept = Data()
+        for packet in packets {
+            if let pts = packet.pts, pts >= from - 0.000_5, pts < until - 0.000_5 { continue }
+            let start = Int(packet.position)
+            let end = start + Int(packet.size)
+            guard start >= 0, end <= data.count, end > start else { continue }
+            kept.append(data[start..<end])
+        }
+        return kept
+    }
+
+    /// Copy `data`, skipping packets whose PTS is in `[from, until)`.
+    /// Bytes that are not in `packets` stay, so a program stream keeps audio and pack headers.
+    public static func omittingPackets(
+        data: Data,
+        packets: [(pts: TimeInterval?, position: Int64, size: Int64)],
+        from: TimeInterval,
+        until: TimeInterval
+    ) -> Data {
+        var removed: [(Int, Int)] = []
+        for packet in packets {
+            guard let pts = packet.pts, pts >= from - 0.000_5, pts < until - 0.000_5 else { continue }
+            let start = Int(packet.position)
+            let end = start + Int(packet.size)
+            guard start >= 0, end <= data.count, end > start else { continue }
+            removed.append((start, end))
+        }
+        removed.sort { $0.0 < $1.0 }
+        var kept = Data()
+        var cursor = 0
+        for (start, end) in removed {
+            if start > cursor {
+                kept.append(data[cursor..<start])
+            }
+            cursor = max(cursor, end)
+        }
+        if cursor < data.count {
+            kept.append(data[cursor..<data.count])
+        }
+        return kept
+    }
+
     private static func audioFormat(for path: String) -> String {
         switch URL(fileURLWithPath: path).pathExtension.lowercased() {
         case "mp2":
@@ -224,6 +274,9 @@ public struct TimecodeRepairer: Sendable {
             let slice = data[edges[index]..<edges[index + 1]]
             let piece = scratch.appendingPathComponent(String(format: "piece-%02d.mpg", index))
             try slice.write(to: piece)
+            if let drop = pieceDrops[index] {
+                try await stripBrokenVideo(piece: piece, drop: drop)
+            }
             let video = scratch.appendingPathComponent(String(format: "v-%02d.m2v", index))
             let plan = ExportPlan(steps: [
                 ExportStep(
@@ -280,6 +333,34 @@ public struct TimecodeRepairer: Sendable {
         // The elementary streams already exist. Run only the remux step.
         let last = ExportPlan(steps: [remux.steps[remux.steps.count - 1]], warning: nil)
         try await FFmpegRunner(executable: ffmpeg).run(plan: last, totalDuration: 1)
+    }
+
+    /// Remove video PES in the broken GOP. ffprobe writes `pts_time,size,pos`.
+    private func stripBrokenVideo(piece: URL, drop: ProbeDecode.GOPDrop) async throws {
+        let text = try await probe([
+            "-v", "quiet", "-select_streams", "v:0",
+            "-show_entries", "packet=pts_time,size,pos",
+            "-of", "csv=p=0", piece.path,
+        ])
+        var rows: [(pts: TimeInterval?, position: Int64, size: Int64)] = []
+        for line in text.split(whereSeparator: \.isNewline) {
+            let parts = line.split(separator: ",", omittingEmptySubsequences: false).map {
+                $0.trimmingCharacters(in: .whitespaces)
+            }
+            guard parts.count >= 3, let size = Int64(parts[1]), let position = Int64(parts[2]), size > 0 else { continue }
+            let pts = Double(parts[0])
+            let time = (pts?.isFinite == true) ? pts : nil
+            rows.append((pts: time, position: position, size: size))
+        }
+        let data = try Data(contentsOf: piece)
+        let cut = TimecodeRepair.omittingPackets(
+            data: data,
+            packets: rows,
+            from: drop.firstDroppedPTS,
+            until: drop.nextKeyframePTS
+        )
+        if cut.isEmpty || cut.count == data.count { return }
+        try cut.write(to: piece)
     }
 
     private func cutAudio(

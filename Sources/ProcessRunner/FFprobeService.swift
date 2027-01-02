@@ -189,8 +189,14 @@ public struct FFprobeService: Sendable {
 
     /// Index request stays `packet=pts_time,flags`. A second call is diagnostic only.
     private func readKeyframes(path: String) async throws -> KeyframeRead {
+        // Most MPEG-2 key packets have no pts_time. Leaving them out makes
+        // keyframeRowsLackTimestamps true, and the -skip_frame nokey frame
+        // fallback then returns DTS-like times (0.84 s holes). Those times are
+        // not display keyframes, so a lossless trim cuts mid-GOP and the VOB
+        // muxer reports format.duration about 0.1 s under the video span
+        // (9.376 s vs 9.48 s). +genpts fills the display PTS on the K packets.
         let packets = try await run([
-            "-v", "error", "-select_streams", "v:0", "-skip_frame", "nokey",
+            "-v", "error", "-fflags", "+genpts", "-select_streams", "v:0", "-skip_frame", "nokey",
             "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0", path,
         ])
         let clock = try await diagnosticClock(path: path)
