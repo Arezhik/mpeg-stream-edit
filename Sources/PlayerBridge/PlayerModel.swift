@@ -75,7 +75,8 @@ public final class PlayerModel {
     }
 
     private var clock = PlaybackClock()
-    private var keyframeCache = KeyframeTimelineCache()
+    /// Cache hits still call a mutating method. Ignoring this property stops a read from invalidating SwiftUI.
+    @ObservationIgnored private var keyframeCache = KeyframeTimelineCache()
     private var sawFrame = false
     private var timeline = ProjectTimeline()
     private var originalTimeline = ProjectTimeline()
@@ -758,6 +759,31 @@ public final class PlayerModel {
     /// Test seam. Remembers a picture so a later player view can replay it. Does not call mpv.
     func testingRetainDisplayedFrame() {
         lastPresentedFrame = FrameBuffer(pixels: Data([1, 2, 3, 4]), width: 1, height: 1, stride: 4)
+    }
+
+    /// Test seam. Installs keyframes and a timeline. Does not open a file or touch mpv.
+    func testingInstallKeyframeSource(url: URL, keyframes: [TimeInterval], duration: TimeInterval) {
+        openedURL = url
+        timeline = ProjectTimeline.whole(url: url, duration: duration)
+        asset = MediaAsset(
+            url: url,
+            formatName: nil,
+            duration: duration,
+            bitrate: nil,
+            streams: [],
+            keyframes: keyframes
+        )
+    }
+
+    /// Test seam. Replaces the installed keyframe index.
+    func testingReplaceKeyframes(_ keyframes: [TimeInterval]) {
+        guard let current = asset else { return }
+        asset = current.replacingKeyframes(keyframes)
+    }
+
+    /// Test seam. Removes a timeline span so mapped keyframe ticks change.
+    func testingRemoveTimeline(from start: TimeInterval, to end: TimeInterval) {
+        timeline.remove(from: start, to: end)
     }
 
     func replayRetainedFrame() {
